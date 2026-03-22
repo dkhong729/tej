@@ -1,0 +1,4 @@
+reg-dreamy-dashboard/node_modules/
+reg-dreamy-dashboard/dist/
+__pycache__/
+.DS_Store
