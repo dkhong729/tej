@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import math
 import re
+from collections import defaultdict
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -51,29 +52,6 @@ CHART_META = {
     },
 }
 
-LEGACY_INDUSTRY_MAP = {
-    "電子科技": "電子與半導體",
-    "生技醫療": "生技醫療",
-    "傳產製造": "工業製造",
-    "能源環保": "綠能環保",
-    "金融保險": "金融保險",
-    "食品農業": "食品農業",
-    "消費零售": "消費與零售",
-    "建材營建": "建材營建",
-    "航運物流": "運輸物流",
-}
-
-INDUSTRY_KEYWORDS = [
-    ("金融保險", ["金控", "銀行", "保險", "證券", "投信", "租賃", "票券", "保經"]),
-    ("運輸物流", ["航運", "航空", "物流", "貨櫃", "船務", "運通", "車隊", "快遞", "倉儲"]),
-    ("觀光餐旅", ["觀光", "旅行", "旅遊", "飯店", "酒店", "餐飲", "餐旅", "休閒", "旅館"]),
-    ("食品農業", ["食品", "農", "畜", "牧", "漁", "飲", "酒", "米", "肉", "麥"]),
-    ("綠能環保", ["能源", "太陽能", "風電", "碳", "環保", "回收", "節能", "環科", "環境"]),
-    ("生技醫療", ["生醫", "生技", "醫", "藥", "療", "幹細胞", "再生", "疫苗", "診斷", "醫材"]),
-    ("建材營建", ["營造", "建設", "建材", "水泥", "地產", "不動產", "房屋", "鋼構"]),
-    ("消費與零售", ["零售", "百貨", "電商", "超商", "通路", "五金", "家居", "商店", "生活"]),
-]
-
 PRE4Q_METRICS = [
     ("pre4qRevenueSum", "營業收入淨額"),
     ("pre4qCostSum", "營業成本"),
@@ -81,6 +59,37 @@ PRE4Q_METRICS = [
     ("pre4qParentNetIncomeSum", "歸屬母公司淨利(損)"),
     ("pre4qEpsSum", "每股盈餘"),
     ("pre4qEbitSum", "稅前息前淨利"),
+]
+
+LEGACY_INDUSTRY_MAP = {
+    "電子科技": "電子與半導體",
+    "生技醫療": "生技醫療",
+    "傳產製造": "工業與製造",
+    "能源環保": "綠能與環保",
+    "金融保險": "金融保險",
+    "食品農業": "食品與農業",
+    "消費零售": "消費零售",
+    "建材營建": "建材營建",
+    "航運物流": "航運物流",
+}
+
+INDUSTRY_KEYWORDS = [
+    ("半導體與IC設計", ["半導體", "IC", "晶圓", "矽", "封測", "晶", "聯發", "驅動IC"]),
+    ("電子零組件", ["電容", "電阻", "PCB", "機殼", "連接器", "模組", "零組件", "電池"]),
+    ("電腦與周邊", ["電腦", "筆電", "伺服器", "主機板", "周邊", "工業電腦"]),
+    ("通訊網路", ["網通", "通訊", "5G", "光通訊", "基地台", "天線", "網路"]),
+    ("軟體與雲服務", ["軟體", "雲端", "SaaS", "平台", "資訊", "資安", "數據", "AI", "大數據"]),
+    ("生技製藥", ["生技", "生醫", "藥", "新藥", "疫苗", "再生", "細胞"]),
+    ("醫材與醫療服務", ["醫材", "醫療", "診所", "醫院", "檢驗", "診斷", "照護"]),
+    ("食品與農業", ["食品", "飲料", "農", "飼料", "畜", "漁", "麥", "米"]),
+    ("化工與材料", ["化學", "化工", "材料", "塑膠", "樹脂", "纖維", "塗料"]),
+    ("機械與設備", ["機械", "工具機", "設備", "自動化", "馬達", "泵", "閥"]),
+    ("綠能與環保", ["太陽能", "風電", "儲能", "能源", "環保", "碳", "回收", "節能"]),
+    ("建材營建", ["營造", "建設", "建材", "水泥", "不動產", "地產", "鋼構"]),
+    ("航運物流", ["航運", "貨櫃", "航空", "物流", "快遞", "倉儲", "船務"]),
+    ("觀光餐旅", ["觀光", "旅行", "旅遊", "飯店", "酒店", "餐飲", "旅館"]),
+    ("金融保險", ["銀行", "金控", "證券", "保險", "投信", "租賃", "支付"]),
+    ("消費零售", ["零售", "百貨", "電商", "通路", "家居", "生活", "商店"]),
 ]
 
 
@@ -105,16 +114,6 @@ def parse_code_int(code: str) -> int | None:
         return None
 
 
-def parse_date_str(value: Any) -> str | None:
-    if value is None or (isinstance(value, float) and math.isnan(value)):
-        return None
-    parsed = pd.to_datetime(value, errors="coerce")
-    if pd.isna(parsed):
-        text = str(value).strip()
-        return text or None
-    return f"{parsed.month}/{parsed.day}/{parsed.year}"
-
-
 def to_float_or_none(value: Any) -> float | None:
     if value is None:
         return None
@@ -125,6 +124,30 @@ def to_float_or_none(value: Any) -> float | None:
     if math.isnan(num) or math.isinf(num):
         return None
     return num
+
+
+def to_int_or_none(value: Any) -> int | None:
+    if value is None:
+        return None
+    try:
+        num = int(value)
+    except (TypeError, ValueError):
+        return None
+    return num
+
+
+def parse_datetime(value: Any) -> pd.Timestamp:
+    return pd.to_datetime(value, errors="coerce")
+
+
+def parse_date_str(value: Any) -> str | None:
+    parsed = parse_datetime(value)
+    if pd.isna(parsed):
+        if value is None:
+            return None
+        text = str(value).strip()
+        return text or None
+    return f"{parsed.month}/{parsed.day}/{parsed.year}"
 
 
 def median_or_none(series: pd.Series) -> float | None:
@@ -148,124 +171,474 @@ def std_or_none(series: pd.Series) -> float | None:
     return float(numeric.std(ddof=0))
 
 
-def infer_industry(code: str, legacy_industry: Any, name: Any) -> str:
-    legacy_text = str(legacy_industry).strip() if legacy_industry is not None else ""
-    if legacy_text and legacy_text != "其他":
-        return LEGACY_INDUSTRY_MAP.get(legacy_text, legacy_text)
+def pct_change_or_none(current: float | None, previous: float | None) -> float | None:
+    if current is None or previous is None:
+        return None
+    if not math.isfinite(current) or not math.isfinite(previous) or previous == 0:
+        return None
+    return (current / previous - 1.0) * 100.0
 
+
+def sprint(last_segment: pd.Series, early_segment: pd.Series) -> float | None:
+    last = pd.to_numeric(last_segment, errors="coerce").dropna()
+    early = pd.to_numeric(early_segment, errors="coerce").dropna()
+    if last.empty or early.empty:
+        return None
+    base = float(early.mean())
+    if base == 0 or not math.isfinite(base):
+        return None
+    return float((float(last.mean()) / base - 1.0) * 100.0)
+
+
+def detect_listing_file() -> Path | None:
+    for file in sorted(ROOT.glob("*.xlsx")):
+        try:
+            cols = [str(c) for c in pd.read_excel(file, nrows=0).columns]
+        except Exception:
+            continue
+        if any("REG" in c.upper() for c in cols):
+            return file
+    return None
+
+
+def detect_history_files() -> list[Path]:
+    files: list[Path] = []
+    for file in sorted(ROOT.glob("*.xlsx")):
+        try:
+            cols = [str(c) for c in pd.read_excel(file, nrows=0).columns]
+        except Exception:
+            continue
+        tej_count = sum("TEJ" in c.upper() for c in cols)
+        if tej_count >= 2 and len(cols) >= 7:
+            files.append(file)
+    return files
+
+
+def infer_industry(code: str, legacy_industry: Any, name: Any) -> str:
     company_name = str(name).strip() if name is not None else ""
     for industry, keywords in INDUSTRY_KEYWORDS:
         if any(keyword in company_name for keyword in keywords):
             return industry
 
     code_int = parse_code_int(code)
+    prefix2 = int(code[:2]) if len(code) >= 2 and code[:2].isdigit() else None
+
+    legacy_text = str(legacy_industry).strip() if legacy_industry is not None else ""
+    if legacy_text and legacy_text in LEGACY_INDUSTRY_MAP:
+        mapped = LEGACY_INDUSTRY_MAP[legacy_text]
+        if mapped == "電子與半導體":
+            if prefix2 in {24, 36, 49, 64, 65, 81}:
+                return "半導體與IC設計"
+            if prefix2 in {68, 74, 84}:
+                return "軟體與雲服務"
+            if prefix2 in {30, 32, 33, 34, 35, 61, 62, 66, 67, 80, 82}:
+                return "電子零組件"
+            return "電子零組件"
+        if mapped == "工業與製造":
+            if prefix2 in {31, 37, 45, 46, 47}:
+                return "機械與設備"
+            if prefix2 in {13, 14, 15, 17, 18}:
+                return "化工與材料"
+            return "工業與製造"
+        if mapped == "生技醫療":
+            return "生技製藥"
+        if mapped == "食品與農業":
+            return "食品與農業"
+        if mapped == "綠能與環保":
+            return "綠能與環保"
+        if mapped == "消費零售":
+            return "消費零售"
+        if mapped == "航運物流":
+            return "航運物流"
+        if mapped == "金融保險":
+            return "金融保險"
+        if mapped == "建材營建":
+            return "建材營建"
+        if mapped:
+            return mapped
+
     if code_int is None:
         return "其他"
-
-    if 1100 <= code_int <= 1399:
-        return "食品農業"
-    if 1400 <= code_int <= 1799:
-        return "生技醫療"
-    if 1800 <= code_int <= 2399:
-        return "工業製造"
-    if 2400 <= code_int <= 2499:
-        return "電子與半導體"
-    if 2500 <= code_int <= 2599:
+    if prefix2 in {24, 36, 49, 64, 65, 81}:
+        return "半導體與IC設計"
+    if prefix2 in {30, 32, 33, 34, 35, 61, 62, 66, 67, 80, 82}:
+        return "電子零組件"
+    if prefix2 in {68, 74, 84}:
+        return "軟體與雲服務"
+    if prefix2 in {41}:
+        return "生技製藥"
+    if prefix2 in {11, 12}:
+        return "食品與農業"
+    if prefix2 in {13, 14, 15, 17, 18}:
+        return "化工與材料"
+    if prefix2 in {20, 21, 22, 23, 70, 71, 72, 73}:
+        return "工業與製造"
+    if prefix2 in {25}:
         return "建材營建"
-    if 2600 <= code_int <= 2699:
-        return "運輸物流"
-    if 2700 <= code_int <= 2799:
+    if prefix2 in {26}:
+        return "航運物流"
+    if prefix2 in {27}:
         return "觀光餐旅"
-    if 2800 <= code_int <= 2899:
+    if prefix2 in {28}:
         return "金融保險"
-    if 2900 <= code_int <= 2999:
-        return "消費與零售"
-    if 3000 <= code_int <= 3999:
-        return "電子與半導體"
-    if 4100 <= code_int <= 4199:
-        return "生技醫療"
-    if 4200 <= code_int <= 4999:
-        return "工業製造"
-    if 5200 <= code_int <= 5399:
-        return "電子與半導體"
-    if 5400 <= code_int <= 5599:
-        return "工業製造"
-    if 5800 <= code_int <= 6099:
+    if prefix2 in {29}:
+        return "消費零售"
+    if prefix2 in {31, 37, 45, 46, 47}:
+        return "機械與設備"
+    if prefix2 in {52, 53, 54, 55}:
+        return "電子零組件"
+    if prefix2 in {58}:
         return "金融保險"
-    if 6100 <= code_int <= 6399:
-        return "電子與半導體"
-    if 6400 <= code_int <= 6999:
-        return "創新科技與軟體"
-    if 7400 <= code_int <= 7999:
-        return "創新科技與軟體"
-    if 8000 <= code_int <= 8299:
-        return "電子與半導體"
+    if 6100 <= code_int <= 6999:
+        return "軟體與雲服務"
     if 8300 <= code_int <= 8399:
-        return "工業製造"
-    if 8400 <= code_int <= 8499:
-        return "創新科技與軟體"
-    if 8900 <= code_int <= 8999:
-        return "工業製造"
+        return "綠能與環保"
+    if 1000 <= code_int <= 1999:
+        return "化工與材料"
+    if 2000 <= code_int <= 2399:
+        return "工業與製造"
+    if 2400 <= code_int <= 3999:
+        return "電子零組件"
+    if 4000 <= code_int <= 4999:
+        return "生技製藥"
+    if 5000 <= code_int <= 5999:
+        return "工業與製造"
+    if 6000 <= code_int <= 6999:
+        return "軟體與雲服務"
+    if 7000 <= code_int <= 7999:
+        return "消費零售"
+    if 8000 <= code_int <= 8999:
+        return "電子零組件"
+    if 9000 <= code_int <= 9999:
+        return "金融保險"
     return "其他"
 
 
-def make_histogram(
-    values: pd.Series,
-    bins: list[float],
-    overflow_label: str | None = None,
-    decimals: int = 1,
-) -> list[dict[str, Any]]:
+def choose_transfer_date(row: pd.Series) -> pd.Timestamp:
+    reg = parse_datetime(row.get("regDateMaster"))
+    tse = parse_datetime(row.get("tseDate"))
+    otc = parse_datetime(row.get("otcDate"))
+    latest = parse_datetime(row.get("latestDate"))
+
+    candidates = [d for d in (tse, otc) if pd.notna(d)]
+    if pd.notna(reg):
+        candidates = [d for d in candidates if d >= reg]
+    if candidates:
+        return min(candidates)
+    if pd.notna(latest) and (pd.isna(reg) or latest >= reg):
+        return latest
+    return pd.NaT
+
+
+def load_listing_master() -> pd.DataFrame:
+    listing_file = detect_listing_file()
+    if listing_file is None:
+        return pd.DataFrame(columns=["code", "name", "regDateMaster", "listingType", "latestDate", "tseDate", "otcDate", "transferDate"])
+
+    raw = pd.read_excel(listing_file)
+    cols = [str(c) for c in raw.columns]
+
+    reg_col = next((c for c in cols if "REG" in c.upper()), None)
+    tse_col = next((c for c in cols if "TSE" in c.upper()), None)
+    otc_col = next((c for c in cols if "OTC" in c.upper()), None)
+
+    out = pd.DataFrame(
+        {
+            "code": raw.iloc[:, 0].map(parse_code),
+            "name": raw.iloc[:, 1].astype(str).str.strip() if raw.shape[1] > 1 else "",
+            "listingType": raw.iloc[:, 2].astype(str).str.strip() if raw.shape[1] > 2 else "",
+            "latestDate": raw.iloc[:, 3] if raw.shape[1] > 3 else pd.NaT,
+            "regDateMaster": raw[reg_col] if reg_col else pd.NaT,
+            "tseDate": raw[tse_col] if tse_col else pd.NaT,
+            "otcDate": raw[otc_col] if otc_col else pd.NaT,
+        }
+    )
+
+    out["regDateMaster"] = pd.to_datetime(out["regDateMaster"], errors="coerce")
+    out["latestDate"] = pd.to_datetime(out["latestDate"], errors="coerce")
+    out["tseDate"] = pd.to_datetime(out["tseDate"], errors="coerce")
+    out["otcDate"] = pd.to_datetime(out["otcDate"], errors="coerce")
+    out = out[out["regDateMaster"] >= pd.Timestamp("2007-01-01")].copy()
+    out = out.sort_values(["code", "regDateMaster"]).drop_duplicates("code", keep="first").reset_index(drop=True)
+    out["transferDate"] = out.apply(choose_transfer_date, axis=1)
+    return out
+
+
+def load_history_data() -> tuple[pd.DataFrame, list[str]]:
+    files = detect_history_files()
+    parts: list[pd.DataFrame] = []
+    skipped: list[str] = []
+
+    for file in files:
+        try:
+            frame = pd.read_excel(file, usecols=list(range(7)))
+        except Exception as exc:
+            skipped.append(f"{file.name}: {exc}")
+            continue
+
+        if frame.shape[1] < 7:
+            skipped.append(f"{file.name}: not enough columns")
+            continue
+
+        frame = frame.rename(
+            columns={
+                frame.columns[0]: "codeRaw",
+                frame.columns[1]: "nameRaw",
+                frame.columns[2]: "tradeDateRaw",
+                frame.columns[3]: "close",
+                frame.columns[4]: "mcapM",
+                frame.columns[5]: "pe",
+                frame.columns[6]: "ps",
+            }
+        )
+        frame["code"] = frame["codeRaw"].map(parse_code)
+        frame["tradeDate"] = pd.to_datetime(frame["tradeDateRaw"], errors="coerce")
+        for c in ("close", "mcapM", "pe", "ps"):
+            frame[c] = pd.to_numeric(frame[c], errors="coerce")
+        parts.append(frame[["code", "tradeDate", "close", "mcapM", "pe", "ps"]])
+
+    if not parts:
+        empty = pd.DataFrame(columns=["code", "tradeDate", "close", "mcapM", "pe", "ps"])
+        return empty, skipped
+
+    history = pd.concat(parts, ignore_index=True)
+    history = history.dropna(subset=["code", "tradeDate"]).copy()
+    history = history.sort_values(["code", "tradeDate"])
+    history = history.drop_duplicates(subset=["code", "tradeDate"], keep="last")
+    history = history.reset_index(drop=True)
+    return history, skipped
+
+
+def find_snapshot(group: pd.DataFrame | None, target_date: pd.Timestamp, max_gap_days: int = 10) -> dict[str, Any]:
+    if group is None or group.empty or pd.isna(target_date):
+        return {"snapshotDate": None, "matchType": "missing", "close": None, "mcapM": None, "pe": None, "ps": None}
+
+    g = group.sort_values("tradeDate").reset_index(drop=True)
+    dates = g["tradeDate"].to_numpy(dtype="datetime64[ns]")
+    target = target_date.normalize().to_datetime64()
+    idx = dates.searchsorted(target)
+
+    if idx < len(dates) and dates[idx] == target:
+        row = g.iloc[idx]
+        return {"snapshotDate": pd.Timestamp(dates[idx]), "matchType": "exact", "close": to_float_or_none(row["close"]), "mcapM": to_float_or_none(row["mcapM"]), "pe": to_float_or_none(row["pe"]), "ps": to_float_or_none(row["ps"])}
+
+    if idx < len(dates):
+        day_gap = int((dates[idx] - target) / pd.Timedelta(days=1).to_timedelta64())
+        if day_gap <= max_gap_days:
+            row = g.iloc[idx]
+            return {"snapshotDate": pd.Timestamp(dates[idx]), "matchType": "next", "close": to_float_or_none(row["close"]), "mcapM": to_float_or_none(row["mcapM"]), "pe": to_float_or_none(row["pe"]), "ps": to_float_or_none(row["ps"])}
+
+    if idx > 0:
+        prev_idx = idx - 1
+        day_gap = int((target - dates[prev_idx]) / pd.Timedelta(days=1).to_timedelta64())
+        if day_gap <= max_gap_days:
+            row = g.iloc[prev_idx]
+            return {"snapshotDate": pd.Timestamp(dates[prev_idx]), "matchType": "prev", "close": to_float_or_none(row["close"]), "mcapM": to_float_or_none(row["mcapM"]), "pe": to_float_or_none(row["pe"]), "ps": to_float_or_none(row["ps"])}
+
+    return {"snapshotDate": None, "matchType": "missing", "close": None, "mcapM": None, "pe": None, "ps": None}
+
+
+def calc_pre1y_metrics(history_group: pd.DataFrame | None, reg_date: pd.Timestamp) -> dict[str, Any]:
+    empty = {
+        "pre1yPeMean": None,
+        "pre1yPsMean": None,
+        "peSprint90Pct": None,
+        "psSprint90Pct": None,
+        "pre1yPeStdEarly": None,
+        "pre1yPeStdLate": None,
+        "pre1yPriceVolEarlyPct": None,
+        "pre1yPriceVolLatePct": None,
+        "pre1yVolConverged": None,
+        "pre1ySeries": [],
+    }
+    if history_group is None or history_group.empty or pd.isna(reg_date):
+        return empty
+
+    pre = history_group[(history_group["tradeDate"] >= reg_date - pd.Timedelta(days=365)) & (history_group["tradeDate"] < reg_date)].copy()
+    if pre.empty:
+        return empty
+
+    pe_series = pd.to_numeric(pre["pe"], errors="coerce").dropna()
+    ps_series = pd.to_numeric(pre["ps"], errors="coerce").dropna()
+
+    cut90 = reg_date - pd.Timedelta(days=90)
+    pe_prev, pe_last = pre[pre["tradeDate"] < cut90]["pe"], pre[pre["tradeDate"] >= cut90]["pe"]
+    ps_prev, ps_last = pre[pre["tradeDate"] < cut90]["ps"], pre[pre["tradeDate"] >= cut90]["ps"]
+
+    ret = pd.to_numeric(pre["close"], errors="coerce").pct_change().dropna()
+    mid = max(1, int(len(ret) / 2)) if not ret.empty else 0
+    vol_early = to_float_or_none(ret.iloc[:mid].std(ddof=0) * 100.0) if mid else None
+    vol_late = to_float_or_none(ret.iloc[mid:].std(ddof=0) * 100.0) if mid and len(ret.iloc[mid:]) else None
+
+    pe_mid_date = pre["tradeDate"].min() + (pre["tradeDate"].max() - pre["tradeDate"].min()) / 2
+    pe_std_early = std_or_none(pre[pre["tradeDate"] <= pe_mid_date]["pe"]) if not pre.empty else None
+    pe_std_late = std_or_none(pre[pre["tradeDate"] > pe_mid_date]["pe"]) if not pre.empty else None
+    vol_converged = bool(vol_late < vol_early) if vol_early is not None and vol_late is not None else None
+
+    monthly = (
+        pre.assign(period=pre["tradeDate"].dt.to_period("M"))
+        .groupby("period", as_index=False)
+        .agg(close=("close", "mean"), mcapM=("mcapM", "mean"), pe=("pe", "mean"), ps=("ps", "mean"))
+    )
+    reg_period = reg_date.to_period("M")
+    monthly["offsetM"] = monthly["period"].map(lambda p: (p.year - reg_period.year) * 12 + (p.month - reg_period.month))
+    monthly = monthly[(monthly["offsetM"] >= -12) & (monthly["offsetM"] <= -1)].sort_values("offsetM")
+    base_close = to_float_or_none(monthly["close"].dropna().iloc[0]) if not monthly["close"].dropna().empty else None
+    base_mcap = to_float_or_none(monthly["mcapM"].dropna().iloc[0]) if not monthly["mcapM"].dropna().empty else None
+
+    series: list[dict[str, Any]] = []
+    for _, row in monthly.iterrows():
+        close_mean = to_float_or_none(row["close"])
+        mcap_mean = to_float_or_none(row["mcapM"])
+        series.append(
+            {
+                "offsetM": int(row["offsetM"]),
+                "month": str(row["period"]),
+                "closeMean": close_mean,
+                "mcapMean": mcap_mean,
+                "peMean": to_float_or_none(row["pe"]),
+                "psMean": to_float_or_none(row["ps"]),
+                "priceIndex": to_float_or_none((close_mean / base_close) * 100.0) if base_close and close_mean is not None else None,
+                "mcapIndex": to_float_or_none((mcap_mean / base_mcap) * 100.0) if base_mcap and mcap_mean is not None else None,
+            }
+        )
+
+    return {
+        "pre1yPeMean": to_float_or_none(pe_series.mean()) if not pe_series.empty else None,
+        "pre1yPsMean": to_float_or_none(ps_series.mean()) if not ps_series.empty else None,
+        "peSprint90Pct": sprint(pe_last, pe_prev),
+        "psSprint90Pct": sprint(ps_last, ps_prev),
+        "pre1yPeStdEarly": pe_std_early,
+        "pre1yPeStdLate": pe_std_late,
+        "pre1yPriceVolEarlyPct": vol_early,
+        "pre1yPriceVolLatePct": vol_late,
+        "pre1yVolConverged": vol_converged,
+        "pre1ySeries": series,
+    }
+
+
+def make_histogram(values: pd.Series, bins: list[float], overflow_label: str | None = None, underflow_label: str | None = None, decimals: int = 1) -> list[dict[str, Any]]:
     numeric = pd.to_numeric(values, errors="coerce").dropna().tolist()
     if len(bins) < 2:
         return []
 
-    bucket_labels = []
-    bucket_counts = []
+    labels = [f"{bins[i]:.{decimals}f}-{bins[i+1]:.{decimals}f}" for i in range(len(bins) - 1)]
+    counts = [0] * (len(bins) - 1)
+    underflow = 0
+    overflow = 0
 
-    for idx in range(len(bins) - 1):
-        lo = bins[idx]
-        hi = bins[idx + 1]
-        label = f"{lo:.{decimals}f}-{hi:.{decimals}f}"
-        bucket_labels.append(label)
-        bucket_counts.append(0)
-
-    overflow_count = 0
     for value in numeric:
         placed = False
         for idx in range(len(bins) - 1):
-            lo = bins[idx]
-            hi = bins[idx + 1]
-            is_last = idx == len(bins) - 2 and overflow_label is None
-            if value >= lo and (value < hi or (is_last and value <= hi)):
-                bucket_counts[idx] += 1
+            lo, hi = bins[idx], bins[idx + 1]
+            if value >= lo and value < hi:
+                counts[idx] += 1
                 placed = True
                 break
-        if not placed:
-            if overflow_label is not None and value >= bins[-1]:
-                overflow_count += 1
-            elif value < bins[0]:
-                bucket_counts[0] += 1
-            else:
-                bucket_counts[-1] += 1
+        if placed:
+            continue
+        if value < bins[0]:
+            underflow += 1
+        elif overflow_label is not None and value >= bins[-1]:
+            overflow += 1
+        else:
+            counts[-1] += 1
 
-    hist = [{"bucket": label, "count": int(count)} for label, count in zip(bucket_labels, bucket_counts)]
+    rows = []
+    if underflow_label is not None:
+        rows.append({"bucket": underflow_label, "count": int(underflow)})
+    rows.extend({"bucket": label, "count": int(count)} for label, count in zip(labels, counts))
     if overflow_label is not None:
-        hist.append({"bucket": overflow_label, "count": int(overflow_count)})
-    return hist
+        rows.append({"bucket": overflow_label, "count": int(overflow)})
+    return rows
 
 
-def company_record(row: pd.Series) -> dict[str, Any]:
-    reg_date = parse_date_str(row.get("regDateRaw"))
-    reg_year = None
-    if reg_date:
-        parts = reg_date.split("/")
-        if len(parts) == 3 and parts[-1].isdigit():
-            reg_year = int(parts[-1])
+def build_yearly_metrics(company_df: pd.DataFrame) -> list[dict[str, Any]]:
+    data = company_df.dropna(subset=["regYear"]).copy()
+    if data.empty:
+        return []
+    data["regYear"] = data["regYear"].astype(int)
+    years = sorted(data["regYear"].unique().tolist())
+    rows: list[dict[str, Any]] = []
+    prev_rev, prev_net = None, None
+    for year in years:
+        g = data[data["regYear"] == year]
+        rev_med = median_or_none(g["pre4qRevenueSum"])
+        net_med = median_or_none(g["pre4qParentNetIncomeSum"])
+        valid_profit = g[g["pre4qParentNetIncomeSum"].notna()]
+        profitable_ratio = to_float_or_none((valid_profit["pre4qParentNetIncomeSum"] > 0).mean() * 100.0) if not valid_profit.empty else None
+        rows.append(
+            {
+                "year": int(year),
+                "companyCount": int(g.shape[0]),
+                "psSampleCount": int(g["ps"].notna().sum()),
+                "peSampleCount": int(g["pe"].notna().sum()),
+                "revenueMedian": rev_med,
+                "revenueYoYPct": pct_change_or_none(rev_med, prev_rev),
+                "netIncomeMedian": net_med,
+                "netIncomeYoYPct": pct_change_or_none(net_med, prev_net),
+                "psMedian": median_or_none(g["ps"]),
+                "peMedianAll": median_or_none(g["pe"]),
+                "peMedianPositive": median_or_none(g[g["pe"] > 0]["pe"]),
+                "profitableRatioPct": profitable_ratio,
+            }
+        )
+        prev_rev, prev_net = rev_med, net_med
+    return rows
 
+
+def build_yearly_flow(listing_master: pd.DataFrame) -> list[dict[str, Any]]:
+    if listing_master.empty:
+        return []
+    base = listing_master.copy()
+    base["regYear"] = base["regDateMaster"].dt.year
+    base["transferYear"] = pd.to_datetime(base["transferDate"], errors="coerce").dt.year
+    min_year = int(base["regYear"].min())
+    max_reg_year = int(base["regYear"].max())
+    max_transfer_year = int(base["transferYear"].max()) if base["transferYear"].notna().any() else max_reg_year
+    rows: list[dict[str, Any]] = []
+    for year in range(min_year, max(max_reg_year, max_transfer_year) + 1):
+        new_count = int((base["regYear"] == year).sum())
+        transfer_count = int((base["transferYear"] == year).sum())
+        active_count = int(base[(base["regYear"] <= year) & ((base["transferYear"].isna()) | (base["transferYear"] > year))].shape[0])
+        transfer_rate = to_float_or_none((transfer_count / new_count) * 100.0) if new_count > 0 else None
+        rows.append({"year": year, "newRegCount": new_count, "transferCount": transfer_count, "activeCount": active_count, "transferRatePct": transfer_rate})
+    return rows
+
+
+def build_research_availability(company_df: pd.DataFrame) -> list[dict[str, Any]]:
+    total = int(company_df.shape[0])
+    pe_count = int(company_df["pe"].notna().sum())
+    ps_count = int(company_df["ps"].notna().sum())
+    rev_count = int(company_df["pre4qRevenueSum"].notna().sum())
+    net_count = int(company_df["pre4qParentNetIncomeSum"].notna().sum())
+    pre1y_count = int(company_df["pre1yPeMean"].notna().sum())
+    converge_count = int(company_df["pre1yVolConverged"].notna().sum())
+    transfer_premium_count = int(company_df["transferPremiumPct"].notna().sum())
+    return [
+        {"topic": "營收中位數與YoY", "status": "可直接做", "coverage": f"{rev_count}/{total}", "note": "以前四季加總並按興櫃年分組。"},
+        {"topic": "稅後淨利中位數與YoY", "status": "可直接做", "coverage": f"{net_count}/{total}", "note": "可觀察年度是否集體轉盈。"},
+        {"topic": "P/S中位數", "status": "可直接做", "coverage": f"{ps_count}/{total}", "note": "適合虧損階段公司估值比較。"},
+        {"topic": "P/E中位數（全體/獲利）", "status": "部分可做", "coverage": f"{pe_count}/{total}", "note": "P/E樣本較少，需分正P/E樣本。"},
+        {"topic": "新登錄數 vs 轉上市櫃數", "status": "可直接做", "coverage": f"{total}/{total}", "note": "由REG/TSE/OTC日期計算年度流量。"},
+        {"topic": "估值溢價與收斂", "status": "部分可做", "coverage": f"{pre1y_count}/{total}", "note": "前一年估值序列部分公司不足。"},
+        {"topic": "轉上市櫃折溢價", "status": "部分可做", "coverage": f"{transfer_premium_count}/{total}", "note": "可估算，但受轉板日附近成交資料完整度影響。"},
+        {"topic": "研發費用率", "status": "目前資料不足", "coverage": "0/0", "note": "現有檔案未含R&D欄位。"},
+        {"topic": "董監持股比例", "status": "目前資料不足", "coverage": "0/0", "note": "現有檔案未含股權結構欄位。"},
+        {"topic": "成交值週轉率", "status": "目前資料不足", "coverage": "0/0", "note": "現有歷史檔缺成交量/成交值欄位。"},
+        {"topic": "TCRI信用風險", "status": "目前資料不足", "coverage": "0/0", "note": "現有檔案未含TCRI欄位。"},
+        {"topic": "波動遞減檢驗", "status": "部分可做", "coverage": f"{converge_count}/{total}", "note": "以掛牌前一年日報酬波動前後半段比較。"},
+    ]
+
+
+def build_company_record(row: pd.Series) -> dict[str, Any]:
+    reg_dt = parse_datetime(row.get("regDateRaw"))
+    reg_year = int(reg_dt.year) if pd.notna(reg_dt) else None
     return {
         "code": row.get("code"),
         "name": row.get("name"),
-        "regDate": reg_date,
+        "regDate": parse_date_str(row.get("regDateRaw")),
+        "regYear": reg_year,
         "close": to_float_or_none(row.get("close")),
         "mcapM": to_float_or_none(row.get("mcapM")),
         "pe": to_float_or_none(row.get("pe")),
@@ -285,10 +658,20 @@ def company_record(row: pd.Series) -> dict[str, Any]:
         "pre1yPsMean": to_float_or_none(row.get("pre1yPsMean")),
         "peSprint90Pct": to_float_or_none(row.get("peSprint90Pct")),
         "psSprint90Pct": to_float_or_none(row.get("psSprint90Pct")),
+        "pre1yPeStdEarly": to_float_or_none(row.get("pre1yPeStdEarly")),
+        "pre1yPeStdLate": to_float_or_none(row.get("pre1yPeStdLate")),
+        "pre1yPriceVolEarlyPct": to_float_or_none(row.get("pre1yPriceVolEarlyPct")),
+        "pre1yPriceVolLatePct": to_float_or_none(row.get("pre1yPriceVolLatePct")),
+        "pre1yVolConverged": row.get("pre1yVolConverged"),
+        "pre1ySeries": row.get("pre1ySeries") if isinstance(row.get("pre1ySeries"), list) else [],
         "valuationPremiumPePct": to_float_or_none(row.get("valuationPremiumPePct")),
         "valuationPremiumPsPct": to_float_or_none(row.get("valuationPremiumPsPct")),
         "post3mReturnPct": to_float_or_none(row.get("post3mReturnPct")),
-        "regYear": reg_year,
+        "transferDate": parse_date_str(row.get("transferDate")),
+        "transferClose": to_float_or_none(row.get("transferClose")),
+        "transferRefClose": to_float_or_none(row.get("transferRefClose")),
+        "transferMatchType": row.get("transferMatchType"),
+        "transferPremiumPct": to_float_or_none(row.get("transferPremiumPct")),
     }
 
 
@@ -298,14 +681,15 @@ def main() -> None:
     reg_stats = read_csv_auto(SOURCE_DIR / "reg_day_stats_copy_2007plus.csv")
     regression = read_csv_auto(SOURCE_DIR / "regression_threshold_2007plus.csv")
 
-    v_code_col = valuation.columns[0]
-    v_name_col = valuation.columns[1]
+    listing_master = load_listing_master()
+    history, history_skipped = load_history_data()
+    history_groups = {code: g.sort_values("tradeDate").reset_index(drop=True) for code, g in history.groupby("code")}
 
     valuation_norm = pd.DataFrame(
         {
-            "code": valuation[v_code_col].map(parse_code),
-            "name": valuation[v_name_col].astype(str).str.strip(),
-            "regDateRaw": valuation.iloc[:, 2],
+            "code": valuation.iloc[:, 0].map(parse_code),
+            "name": valuation.iloc[:, 1].astype(str).str.strip(),
+            "regDateRaw": pd.to_datetime(valuation.iloc[:, 2], errors="coerce"),
             "close": pd.to_numeric(valuation.iloc[:, 3], errors="coerce"),
             "mcapM": pd.to_numeric(valuation.iloc[:, 4], errors="coerce"),
             "pe": pd.to_numeric(valuation.iloc[:, 5], errors="coerce"),
@@ -318,7 +702,7 @@ def main() -> None:
         {
             "code": pre4q["code"].map(parse_code),
             "preName": pre4q["name"].astype(str).str.strip(),
-            "regDatePreRaw": pre4q["reg_date"],
+            "regDatePreRaw": pd.to_datetime(pre4q["reg_date"], errors="coerce"),
             "industryLegacy": pre4q["industry"].astype(str).str.strip(),
             "pre4qCount": pd.to_numeric(pre4q["pre4q_count"], errors="coerce"),
             "pre4qRevenueSum": pd.to_numeric(pre4q["pre4q_revenue_sum"], errors="coerce"),
@@ -328,10 +712,10 @@ def main() -> None:
             "pre4qEpsSum": pd.to_numeric(pre4q["pre4q_eps_sum"], errors="coerce"),
             "pre4qWeightedSharesSum": pd.to_numeric(pre4q["pre4q_weighted_shares_sum"], errors="coerce"),
             "pre4qEbitSum": pd.to_numeric(pre4q["pre4q_ebit_sum"], errors="coerce"),
-            "pre1yPeMean": pd.to_numeric(pre4q["pre1y_pe_mean"], errors="coerce"),
-            "pre1yPsMean": pd.to_numeric(pre4q["pre1y_ps_mean"], errors="coerce"),
-            "peSprint90Pct": pd.to_numeric(pre4q["pe_sprint90_pct"], errors="coerce"),
-            "psSprint90Pct": pd.to_numeric(pre4q["ps_sprint90_pct"], errors="coerce"),
+            "pre1yPeMeanRaw": pd.to_numeric(pre4q["pre1y_pe_mean"], errors="coerce"),
+            "pre1yPsMeanRaw": pd.to_numeric(pre4q["pre1y_ps_mean"], errors="coerce"),
+            "peSprint90PctRaw": pd.to_numeric(pre4q["pe_sprint90_pct"], errors="coerce"),
+            "psSprint90PctRaw": pd.to_numeric(pre4q["ps_sprint90_pct"], errors="coerce"),
             "valuationPremiumPePct": pd.to_numeric(pre4q["valuation_premium_pe_pct"], errors="coerce"),
             "valuationPremiumPsPct": pd.to_numeric(pre4q["valuation_premium_ps_pct"], errors="coerce"),
             "post3mReturnPct": pd.to_numeric(pre4q["post_3m_return_pct"], errors="coerce"),
@@ -339,16 +723,68 @@ def main() -> None:
     )
 
     merged = valuation_norm.merge(pre4q_norm, how="left", on="code")
-    merged["name"] = merged["name"].fillna(merged["preName"])
-    merged["regDateRaw"] = merged["regDateRaw"].fillna(merged["regDatePreRaw"])
-    merged["industryClass"] = merged.apply(
-        lambda r: infer_industry(str(r.get("code", "")), r.get("industryLegacy"), r.get("name")),
-        axis=1,
+    merged = merged.merge(
+        listing_master[["code", "name", "regDateMaster", "listingType", "latestDate", "tseDate", "otcDate", "transferDate"]],
+        how="left",
+        on="code",
+        suffixes=("", "_listing"),
     )
+    merged["name"] = merged["name"].fillna(merged["preName"]).fillna(merged["name_listing"])
+    merged["regDateRaw"] = merged["regDateRaw"].fillna(merged["regDatePreRaw"]).fillna(merged["regDateMaster"])
+    merged["regDateRaw"] = pd.to_datetime(merged["regDateRaw"], errors="coerce")
+    merged["industryClass"] = merged.apply(lambda r: infer_industry(str(r.get("code", "")), r.get("industryLegacy"), r.get("name")), axis=1)
 
-    companies = [company_record(row) for _, row in merged.iterrows()]
+    event_bucket: dict[int, dict[str, list[float]]] = defaultdict(lambda: defaultdict(list))
+    enriched_rows: list[dict[str, Any]] = []
+    for _, row in merged.iterrows():
+        code = str(row.get("code", ""))
+        reg_date = parse_datetime(row.get("regDateRaw"))
+        history_group = history_groups.get(code)
+        pre1y = calc_pre1y_metrics(history_group, reg_date)
+        transfer_date = parse_datetime(row.get("transferDate"))
+        transfer_snapshot = find_snapshot(history_group, transfer_date, max_gap_days=10)
+        transfer_close = transfer_snapshot.get("close")
+        pre_transfer_close = None
+        if history_group is not None and not history_group.empty and pd.notna(transfer_date):
+            pre_transfer = history_group[history_group["tradeDate"] < transfer_date]
+            if not pre_transfer.empty:
+                pre_transfer_close = to_float_or_none(pre_transfer.iloc[-1]["close"])
+        transfer_premium = (
+            (transfer_close / pre_transfer_close - 1.0) * 100.0
+            if (transfer_close is not None and pre_transfer_close is not None and pre_transfer_close > 0)
+            else None
+        )
+
+        for point in pre1y["pre1ySeries"]:
+            off = point.get("offsetM")
+            if not isinstance(off, int):
+                continue
+            if point.get("priceIndex") is not None:
+                event_bucket[off]["priceIndex"].append(point["priceIndex"])
+            if point.get("mcapIndex") is not None:
+                event_bucket[off]["mcapIndex"].append(point["mcapIndex"])
+            if point.get("peMean") is not None:
+                event_bucket[off]["peMean"].append(point["peMean"])
+
+        rec = row.to_dict()
+        rec["pre1yPeMean"] = pre1y["pre1yPeMean"] if pre1y["pre1yPeMean"] is not None else to_float_or_none(row.get("pre1yPeMeanRaw"))
+        rec["pre1yPsMean"] = pre1y["pre1yPsMean"] if pre1y["pre1yPsMean"] is not None else to_float_or_none(row.get("pre1yPsMeanRaw"))
+        rec["peSprint90Pct"] = pre1y["peSprint90Pct"] if pre1y["peSprint90Pct"] is not None else to_float_or_none(row.get("peSprint90PctRaw"))
+        rec["psSprint90Pct"] = pre1y["psSprint90Pct"] if pre1y["psSprint90Pct"] is not None else to_float_or_none(row.get("psSprint90PctRaw"))
+        rec["pre1yPeStdEarly"] = pre1y["pre1yPeStdEarly"]
+        rec["pre1yPeStdLate"] = pre1y["pre1yPeStdLate"]
+        rec["pre1yPriceVolEarlyPct"] = pre1y["pre1yPriceVolEarlyPct"]
+        rec["pre1yPriceVolLatePct"] = pre1y["pre1yPriceVolLatePct"]
+        rec["pre1yVolConverged"] = pre1y["pre1yVolConverged"]
+        rec["pre1ySeries"] = pre1y["pre1ySeries"]
+        rec["transferClose"] = transfer_close
+        rec["transferRefClose"] = pre_transfer_close
+        rec["transferMatchType"] = transfer_snapshot.get("matchType")
+        rec["transferPremiumPct"] = transfer_premium
+        enriched_rows.append(rec)
+
+    companies = [build_company_record(pd.Series(rec)) for rec in enriched_rows]
     companies.sort(key=lambda c: (c["code"] or "", c["regDate"] or ""))
-
     company_df = pd.DataFrame(companies)
 
     summary = {
@@ -359,114 +795,89 @@ def main() -> None:
         "avgMcapM": mean_or_none(company_df["mcapM"]),
         "medianPE": median_or_none(company_df["pe"]),
         "medianPS": median_or_none(company_df["ps"]),
+        "medianRevenue": median_or_none(company_df["pre4qRevenueSum"]),
+        "medianNetIncome": median_or_none(company_df["pre4qParentNetIncomeSum"]),
+        "profitableRatioPct": to_float_or_none((company_df["pre4qParentNetIncomeSum"] > 0).mean() * 100.0),
+        "pre1ySeriesCoverage": int(company_df["pre1yPeMean"].notna().sum()),
+        "transferPremiumCoverage": int(company_df["transferPremiumPct"].notna().sum()),
     }
+    converged_mask = company_df["pre1yVolConverged"].notna()
+    summary["pre1yVolConvergedRatioPct"] = to_float_or_none((company_df.loc[converged_mask, "pre1yVolConverged"]).mean() * 100.0) if int(converged_mask.sum()) > 0 else None
 
     stats_table = []
-    for metric_name, field in [
-        ("收盤價(元)", "close"),
-        ("市值(百萬元)", "mcapM"),
-        ("本益比-TEJ", "pe"),
-        ("股價營收比-TEJ", "ps"),
-    ]:
+    for metric_name, field in [("收盤價(元)", "close"), ("市值(百萬元)", "mcapM"), ("本益比-TEJ", "pe"), ("股價營收比-TEJ", "ps")]:
         metric_series = pd.to_numeric(company_df[field], errors="coerce").dropna()
-        stats_table.append(
-            {
-                "metric": metric_name,
-                "count": int(metric_series.shape[0]),
-                "mean": mean_or_none(metric_series),
-                "std": std_or_none(metric_series),
-                "median": median_or_none(metric_series),
-            }
-        )
-
+        stats_table.append({"metric": metric_name, "count": int(metric_series.shape[0]), "mean": mean_or_none(metric_series), "std": std_or_none(metric_series), "median": median_or_none(metric_series)})
     if not reg_stats.empty:
-        stats_table = []
-        for _, row in reg_stats.iterrows():
-            stats_table.append(
-                {
-                    "metric": str(row.iloc[0]),
-                    "count": int(row.iloc[1]) if pd.notna(row.iloc[1]) else 0,
-                    "mean": to_float_or_none(row.iloc[2]),
-                    "std": to_float_or_none(row.iloc[3]),
-                    "median": to_float_or_none(row.iloc[4]),
-                }
-            )
+        stats_table = [{"metric": str(r.iloc[0]), "count": int(r.iloc[1]) if pd.notna(r.iloc[1]) else 0, "mean": to_float_or_none(r.iloc[2]), "std": to_float_or_none(r.iloc[3]), "median": to_float_or_none(r.iloc[4])} for _, r in reg_stats.iterrows()]
 
     regression_obj = {}
     if not regression.empty:
-        first = regression.iloc[0].to_dict()
-        regression_obj = {k: to_float_or_none(v) for k, v in first.items()}
+        regression_obj = {k: to_float_or_none(v) for k, v in regression.iloc[0].to_dict().items()}
+
+    scatter_source = company_df[company_df["mcapM"].notna() & company_df["pre4qRevenueSum"].notna() & (company_df["mcapM"] > 0) & (company_df["pre4qRevenueSum"] > 0)].copy()
+    scatter_source["logRevenue"] = scatter_source["pre4qRevenueSum"].map(lambda x: math.log10(x) if x and x > 0 else None)
+    scatter_source["logMcap"] = scatter_source["mcapM"].map(lambda x: math.log10(x) if x and x > 0 else None)
+    scatter_points = [
+        {"code": r["code"], "name": r["name"], "industry": r["industryClass"], "regYear": to_int_or_none(r["regYear"]), "logRevenue": to_float_or_none(r["logRevenue"]), "logMcap": to_float_or_none(r["logMcap"]), "pre4qRevenueSum": to_float_or_none(r["pre4qRevenueSum"]), "mcapM": to_float_or_none(r["mcapM"]), "close": to_float_or_none(r["close"]), "pe": to_float_or_none(r["pe"]), "ps": to_float_or_none(r["ps"])}
+        for _, r in scatter_source.iterrows()
+    ]
+    if not scatter_source.empty:
+        regression_obj["corr_log_mcap_log_revenue"] = to_float_or_none(scatter_source[["logRevenue", "logMcap"]].corr().iloc[0, 1])
 
     global_medians = {
         "close": median_or_none(company_df["close"]),
         "mcapM": median_or_none(company_df["mcapM"]),
         "pe": median_or_none(company_df["pe"]),
         "ps": median_or_none(company_df["ps"]),
+        "pre1yPeMean": median_or_none(company_df["pre1yPeMean"]),
+        "pre1yPsMean": median_or_none(company_df["pre1yPsMean"]),
+        "pre1yPriceVolEarlyPct": median_or_none(company_df["pre1yPriceVolEarlyPct"]),
+        "pre1yPriceVolLatePct": median_or_none(company_df["pre1yPriceVolLatePct"]),
         "valuationPremiumPePct": median_or_none(company_df["valuationPremiumPePct"]),
         "valuationPremiumPsPct": median_or_none(company_df["valuationPremiumPsPct"]),
         "post3mReturnPct": median_or_none(company_df["post3mReturnPct"]),
+        "transferPremiumPct": median_or_none(company_df["transferPremiumPct"]),
     }
     for metric_key, _ in PRE4Q_METRICS:
         global_medians[metric_key] = median_or_none(company_df[metric_key])
 
-    industry_distribution = (
-        company_df["industryClass"]
-        .fillna("其他")
-        .value_counts()
-        .rename_axis("industry")
-        .reset_index(name="count")
-        .sort_values(by="count", ascending=False)
+    industry_distribution = company_df["industryClass"].fillna("其他").value_counts().rename_axis("industry").reset_index(name="count").sort_values(by="count", ascending=False)
+    industry_distribution_rows = [{"industry": str(r["industry"]), "count": int(r["count"])} for _, r in industry_distribution.iterrows()]
+
+    industry_valuation = (
+        company_df.groupby("industryClass", dropna=False)
+        .agg(count=("code", "count"), medianPE=("pe", "median"), medianPS=("ps", "median"), medianRevenue=("pre4qRevenueSum", "median"), medianNetIncome=("pre4qParentNetIncomeSum", "median"))
+        .reset_index()
+        .rename(columns={"industryClass": "industry"})
+        .sort_values("count", ascending=False)
     )
-    industry_distribution_rows = [
-        {"industry": str(row["industry"]), "count": int(row["count"])}
-        for _, row in industry_distribution.iterrows()
-    ]
+    profitability = (
+        company_df.assign(isProfitable=company_df["pre4qParentNetIncomeSum"] > 0)
+        .groupby("industryClass", dropna=False)["isProfitable"]
+        .mean()
+        .reset_index()
+        .rename(columns={"industryClass": "industry", "isProfitable": "profitableRatio"})
+    )
+    industry_valuation = industry_valuation.merge(profitability, on="industry", how="left")
+    industry_valuation_rows = [{"industry": str(r["industry"]) if pd.notna(r["industry"]) else "其他", "count": int(r["count"]), "medianPE": to_float_or_none(r["medianPE"]), "medianPS": to_float_or_none(r["medianPS"]), "medianRevenue": to_float_or_none(r["medianRevenue"]), "medianNetIncome": to_float_or_none(r["medianNetIncome"]), "profitableRatioPct": to_float_or_none(r["profitableRatio"] * 100.0 if pd.notna(r["profitableRatio"]) else None)} for _, r in industry_valuation.iterrows()]
 
-    close_hist_bins = [0, 20, 30, 40, 50, 60, 70, 80, 90, 100, 120, 150, 200, 300, 500, 800, 1200, 1600]
-    pe_hist_bins = [0, 5, 10, 15, 20, 30, 50, 80, 120, 200, 300, 400]
-    close_hist = make_histogram(company_df["close"], close_hist_bins, overflow_label="1600+")
-    pe_hist = make_histogram(company_df["pe"], pe_hist_bins, overflow_label="400+")
+    yearly_metrics = build_yearly_metrics(company_df)
+    yearly_flow = build_yearly_flow(listing_master)
 
-    scatter_source = company_df[
-        company_df["mcapM"].notna() & company_df["pre4qRevenueSum"].notna() & (company_df["mcapM"] > 0) & (company_df["pre4qRevenueSum"] > 0)
-    ].copy()
-    scatter_source["logRevenue"] = scatter_source["pre4qRevenueSum"].map(lambda x: math.log10(x) if x and x > 0 else None)
-    scatter_source["logMcap"] = scatter_source["mcapM"].map(lambda x: math.log10(x) if x and x > 0 else None)
+    close_hist = make_histogram(company_df["close"], [0, 10, 15, 20, 25, 30, 35, 40, 45, 50, 60, 70, 80, 90, 100, 120, 150, 200, 300, 500, 800, 1200, 1600], overflow_label="1600+", decimals=0)
+    pe_hist = make_histogram(company_df["pe"], [0, 8, 12, 16, 20, 25, 30, 40, 50, 70, 100, 150, 250, 400], overflow_label="400+", underflow_label="<=0", decimals=0)
+    premium_hist = make_histogram(
+        company_df["valuationPremiumPePct"],
+        [-200, -150, -120, -100, -90, -80, -70, -60, -50, -40, -30, -20, -10, 0, 20, 50, 100, 200, 400, 800],
+        overflow_label="800%+",
+        underflow_label="<-200%",
+        decimals=0,
+    )
 
-    scatter_points = []
-    for _, row in scatter_source.iterrows():
-        scatter_points.append(
-            {
-                "code": row["code"],
-                "name": row["name"],
-                "industry": row["industryClass"],
-                "regYear": int(row["regYear"]) if pd.notna(row["regYear"]) else None,
-                "logRevenue": to_float_or_none(row["logRevenue"]),
-                "logMcap": to_float_or_none(row["logMcap"]),
-                "pre4qRevenueSum": to_float_or_none(row["pre4qRevenueSum"]),
-                "mcapM": to_float_or_none(row["mcapM"]),
-                "close": to_float_or_none(row["close"]),
-                "pe": to_float_or_none(row["pe"]),
-                "ps": to_float_or_none(row["ps"]),
-            }
-        )
-
-    if not scatter_source.empty:
-        corr = scatter_source[["logRevenue", "logMcap"]].corr().iloc[0, 1]
-        regression_obj["corr_log_mcap_log_revenue"] = to_float_or_none(corr)
-
-    charts = []
-    for chart_file in KEEP_CHART_FILES:
-        chart_path = PUBLIC_CHART_DIR / chart_file
-        if chart_path.exists():
-            meta = CHART_META.get(chart_file, {})
-            charts.append(
-                {
-                    "file": chart_file,
-                    "title": meta.get("title", chart_file),
-                    "description": meta.get("description", ""),
-                }
-            )
+    event_median_series = [{"offsetM": off, "label": f"t{off}", "medianPriceIndex": median_or_none(pd.Series(event_bucket.get(off, {}).get("priceIndex", []))), "medianMcapIndex": median_or_none(pd.Series(event_bucket.get(off, {}).get("mcapIndex", []))), "medianPe": median_or_none(pd.Series(event_bucket.get(off, {}).get("peMean", [])))} for off in range(-12, 0)]
+    availability = build_research_availability(company_df)
+    charts = [{"file": f, "title": CHART_META.get(f, {}).get("title", f), "description": CHART_META.get(f, {}).get("description", "")} for f in KEEP_CHART_FILES if (PUBLIC_CHART_DIR / f).exists()]
 
     output = {
         "generatedAt": datetime.now().isoformat(timespec="seconds"),
@@ -475,9 +886,16 @@ def main() -> None:
         "statsTable": stats_table,
         "regression": regression_obj,
         "industryDistribution": industry_distribution_rows,
+        "industryValuation": industry_valuation_rows,
+        "yearlyMetrics": yearly_metrics,
+        "yearlyFlow": yearly_flow,
         "closeHistogram": close_hist,
         "peHistogram": pe_hist,
+        "premiumHistogram": premium_hist,
+        "eventMedianSeries": event_median_series,
         "scatterPoints": scatter_points,
+        "researchAvailability": availability,
+        "historyLoadWarnings": history_skipped,
         "companies": companies,
         "charts": charts,
     }
@@ -485,8 +903,11 @@ def main() -> None:
     PUBLIC_DATA_PATH.parent.mkdir(parents=True, exist_ok=True)
     with PUBLIC_DATA_PATH.open("w", encoding="utf-8") as f:
         json.dump(output, f, ensure_ascii=False, separators=(",", ":"))
-
     print(f"Wrote {PUBLIC_DATA_PATH} ({len(companies)} companies)")
+    if history_skipped:
+        print("History warnings:")
+        for warning in history_skipped:
+            print(f"- {warning}")
 
 
 if __name__ == "__main__":
