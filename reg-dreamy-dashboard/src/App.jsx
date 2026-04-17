@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+﻿import { useEffect, useMemo, useState } from "react";
 import {
   Bar,
   BarChart,
@@ -111,14 +111,6 @@ function percentile(values, target) {
   return (count / valid.length) * 100;
 }
 
-function logTickFormatter(v) {
-  if (!Number.isFinite(v)) return "";
-  const real = Math.pow(10, v);
-  if (real >= 1_000_000) return `${(real / 1_000_000).toFixed(1)}M`;
-  if (real >= 1_000) return `${(real / 1_000).toFixed(1)}K`;
-  return real.toFixed(0);
-}
-
 function App() {
   const [data, setData] = useState(null);
   const [activeTab, setActiveTab] = useState("stock");
@@ -160,7 +152,11 @@ function App() {
       "pre4qEbitSum",
       "valuationPremiumPePct",
       "valuationPremiumPsPct",
+      "post1mReturnPct",
       "post3mReturnPct",
+      "post6mReturnPct",
+      "post1yReturnPct",
+      "daysToTransfer",
     ];
     keys.forEach((key) => {
       const values = companies
@@ -209,10 +205,6 @@ function App() {
         label: "前四季淨利 / 全體中位數",
         value: ratio(selectedCompany.pre4qParentNetIncomeSum, globalMedians.pre4qParentNetIncomeSum),
       },
-      {
-        label: "轉板價差 / 全體中位數",
-        value: ratio(selectedCompany.transferPremiumPct, globalMedians.transferPremiumPct),
-      },
     ];
     return items.map((item) => ({
       label: item.label,
@@ -236,15 +228,18 @@ function App() {
     return PRE4Q_META.map((metric) => {
       const company = selectedCompany[metric.key];
       const median = globalMedians[metric.key];
-      const denom = Number.isFinite(median) && median !== 0 ? Math.abs(median) : null;
+      const denom =
+        Number.isFinite(company) || Number.isFinite(median)
+          ? Math.max(Math.abs(Number(company) || 0), Math.abs(Number(median) || 0))
+          : null;
       return {
         metric: metric.label,
         company,
         median,
-        companyIndex: denom ? (company / denom) * 100 : null,
-        medianIndex: denom ? (median / denom) * 100 : null,
+        companyScaled: denom ? (company / denom) * 100 : null,
+        medianScaled: denom ? (median / denom) * 100 : null,
       };
-    }).filter((item) => Number.isFinite(item.companyIndex) && Number.isFinite(item.medianIndex));
+    }).filter((item) => Number.isFinite(item.companyScaled) && Number.isFinite(item.medianScaled));
   }, [selectedCompany, globalMedians]);
 
   const eventMedianSeries = data?.eventMedianSeries ?? [];
@@ -272,24 +267,15 @@ function App() {
     );
   }, [selectedCompany, eventMedianSeries]);
 
-  const stockMissingNotes = useMemo(() => {
+  const postRegReturnCompareData = useMemo(() => {
     if (!selectedCompany) return [];
-    const notes = [];
-    if (!Number.isFinite(selectedCompany.pre1yPeMean)) {
-      notes.push("前一年 PE 均值缺值：該公司興櫃日前一年內 TEJ 本益比資料不足。");
-    }
-    if (!Number.isFinite(selectedCompany.pre1yPsMean)) {
-      notes.push("前一年 PS 均值缺值：該公司興櫃日前一年內 TEJ 股價營收比資料不足。");
-    }
-    if (!Number.isFinite(selectedCompany.transferPremiumPct)) {
-      if (!selectedCompany.transferDate) {
-        notes.push("轉板價差缺值：公司目前無轉上市櫃日期，屬不適用。");
-      } else {
-        notes.push("轉板價差缺值：轉板日或轉板前最後交易日價格資料不足。");
-      }
-    }
-    return notes;
-  }, [selectedCompany]);
+    return [
+      { horizon: "1M", company: selectedCompany.post1mReturnPct, median: globalMedians.post1mReturnPct },
+      { horizon: "3M", company: selectedCompany.post3mReturnPct, median: globalMedians.post3mReturnPct },
+      { horizon: "6M", company: selectedCompany.post6mReturnPct, median: globalMedians.post6mReturnPct },
+      { horizon: "1Y", company: selectedCompany.post1yReturnPct, median: globalMedians.post1yReturnPct },
+    ].filter((row) => Number.isFinite(row.company) || Number.isFinite(row.median));
+  }, [selectedCompany, globalMedians]);
 
   const industryData = data?.industryDistribution ?? [];
   const industryValuation = data?.industryValuation ?? [];
@@ -299,9 +285,28 @@ function App() {
   const peHist = data?.peHistogram ?? [];
   const premiumHist = data?.premiumHistogram ?? [];
   const scatterData = data?.scatterPoints ?? [];
+  const postTrendSeries = data?.postTrendSeries ?? [];
+  const preRegHypothesis = data?.preRegHypothesis ?? {};
   const statsTable = data?.statsTable ?? [];
   const regression = data?.regression ?? {};
   const chartGallery = data?.charts ?? [];
+
+  const countFromHistogram = (rows) => rows.reduce((acc, row) => acc + (Number(row?.count) || 0), 0);
+  const totalCompanies = Number(summary.companyCount) || companies.length;
+  const closeHistCount = countFromHistogram(closeHist);
+  const peHistCount = countFromHistogram(peHist);
+  const premiumHistCount = countFromHistogram(premiumHist);
+  const pre4qCompleteCount = companies.filter((row) => Number(row?.pre4qCount) >= 4).length;
+  const scatterPlotData = scatterData.filter(
+    (row) => Number.isFinite(row?.pre4qRevenueSum) && row.pre4qRevenueSum > 0 && Number.isFinite(row?.mcapM) && row.mcapM > 0
+  );
+  const eventMarketMaxSample = eventMedianSeries.reduce(
+    (acc, row) => Math.max(acc, Number(row?.priceSampleCount) || 0, Number(row?.mcapSampleCount) || 0),
+    0
+  );
+  const postTrendSampleText = postTrendSeries
+    .map((row) => `${row.horizon}: 價格n=${formatNumber(row.priceSampleCount, 0)} / 市值n=${formatNumber(row.mcapSampleCount, 0)}`)
+    .join("；");
 
   const valuationMissingYears = useMemo(
     () =>
@@ -367,11 +372,15 @@ function App() {
                 <KPI title="本益比-TEJ" value={formatNumber(selectedCompany.pe)} />
                 <KPI title="股價營收比-TEJ" value={formatNumber(selectedCompany.ps)} />
                 <KPI title="產業分類" value={selectedCompany.industryClass || "--"} />
-                <KPI title="前四季樣本數" value={formatNumber(selectedCompany.pre4qCount, 0)} />
-                <KPI title="前一年PE均值" value={formatNumber(selectedCompany.pre1yPeMean)} />
-                <KPI title="前一年PS均值" value={formatNumber(selectedCompany.pre1yPsMean)} />
                 <KPI title="轉上市櫃日期" value={selectedCompany.transferDate || "--"} />
-                <KPI title="轉板價差(%)" value={formatPercent(selectedCompany.transferPremiumPct)} />
+                <KPI
+                  title="興櫃到上市天數"
+                  value={
+                    selectedCompany.daysToTransfer === null || selectedCompany.daysToTransfer === undefined
+                      ? "--"
+                      : `${formatNumber(selectedCompany.daysToTransfer, 0)} 天`
+                  }
+                />
               </div>
 
               <div className="ratio-row">
@@ -383,20 +392,9 @@ function App() {
                 ))}
               </div>
 
-              {stockMissingNotes.length > 0 && (
-                <div className="card small-note">
-                  <h3>缺值說明</h3>
-                  <ul className="metric-list">
-                    {stockMissingNotes.map((note) => (
-                      <li key={note}>{note}</li>
-                    ))}
-                  </ul>
-                </div>
-              )}
-
               <div className="chart-grid">
                 <ChartCard title="圖1｜個股 vs 全體中位數（雙長條，log軸）">
-                  <p className="chart-note">保留雙長條比較；為了解決市值壓扁其他欄位，Y 軸改成對數刻度。</p>
+                  <p className="chart-note">樣本數：全體公司 {formatNumber(totalCompanies, 0)} 家。為避免市值壓扁其他欄位，Y 軸使用對數刻度。</p>
                   <ResponsiveContainer width="100%" height={290}>
                     <BarChart data={metricCompareData}>
                       <CartesianGrid strokeDasharray="3 3" />
@@ -422,7 +420,7 @@ function App() {
                 </ChartCard>
 
                 <ChartCard title="圖2｜估值百分位（全體排名）">
-                  <p className="chart-note">百分位就是在全體樣本中的相對位置，例如 80 表示高於約 80% 的公司。</p>
+                  <p className="chart-note">樣本數：全體公司 {formatNumber(totalCompanies, 0)} 家。百分位代表在全體中的相對排名。</p>
                   <ResponsiveContainer width="100%" height={290}>
                     <RadarChart data={percentileData}>
                       <PolarGrid />
@@ -435,7 +433,7 @@ function App() {
                 </ChartCard>
 
                 <ChartCard title="圖3｜前四季財務（四季加總）vs 全體中位數（雙長條）">
-                  <p className="chart-note">保留雙長條比較。此圖採用中位數指數化：每個指標以該指標中位數絕對值作基準（中位數約為 ±100）。</p>
+                  <p className="chart-note">樣本數：前四季完整公司 {formatNumber(pre4qCompleteCount, 0)} 家。此圖改為每個指標以「該指標公司值與中位數的最大絕對值」縮放，不再固定中位數=100。</p>
                   <ResponsiveContainer width="100%" height={290}>
                     <BarChart data={pre4qCompareData}>
                       <CartesianGrid strokeDasharray="3 3" />
@@ -444,24 +442,24 @@ function App() {
                       <ReferenceLine y={0} stroke="#8b6fbf" strokeDasharray="4 4" />
                       <Tooltip
                         formatter={(value, name, props) => {
-                          if (name === "companyIndex") {
+                          if (name === "companyScaled") {
                             return [`${formatNumber(value, 1)}`, `個股（原值: ${formatNumber(props?.payload?.company, 2)}）`];
                           }
-                          if (name === "medianIndex") {
+                          if (name === "medianScaled") {
                             return [`${formatNumber(value, 1)}`, `全體中位數（原值: ${formatNumber(props?.payload?.median, 2)}）`];
                           }
                           return formatNumber(value);
                         }}
                       />
                       <Legend />
-                      <Bar dataKey="companyIndex" name="個股" fill="#7bdcb5" radius={[8, 8, 0, 0]} />
-                      <Bar dataKey="medianIndex" name="全體中位數" fill="#8ec5ff" radius={[8, 8, 0, 0]} />
+                      <Bar dataKey="companyScaled" name="個股(尺度化)" fill="#7bdcb5" radius={[8, 8, 0, 0]} />
+                      <Bar dataKey="medianScaled" name="全體中位數(尺度化)" fill="#8ec5ff" radius={[8, 8, 0, 0]} />
                     </BarChart>
                   </ResponsiveContainer>
                 </ChartCard>
 
                 <ChartCard title="圖4｜興櫃前一年事件窗（個股 vs 全體中位數）">
-                  <p className="chart-note">以掛牌日為 t=0，回看 t-12 到 t-1 的股價/市值指數。可用來看掛牌前是否異常衝刺或收斂。</p>
+                  <p className="chart-note">以掛牌日為 t=0，回看 t-12 到 t-1 的股價/市值指數。市場序列最大樣本約 {formatNumber(eventMarketMaxSample, 0)} 家。</p>
                   {stockPre1ySeries.length ? (
                     <ResponsiveContainer width="100%" height={290}>
                       <LineChart data={stockPre1ySeries}>
@@ -480,31 +478,28 @@ function App() {
                     <div className="hint">此公司掛牌前一年交易序列不足，暫無法畫事件窗。</div>
                   )}
                 </ChartCard>
+
+                <ChartCard title="圖5｜興櫃後股價報酬（1M/3M/6M/1Y）">
+                  <p className="chart-note">以興櫃日收盤價為基準，對比個股與全體中位數在不同持有週期的報酬差異。</p>
+                  {postRegReturnCompareData.length ? (
+                    <ResponsiveContainer width="100%" height={290}>
+                      <BarChart data={postRegReturnCompareData}>
+                        <CartesianGrid strokeDasharray="3 3" />
+                        <XAxis dataKey="horizon" />
+                        <YAxis tickFormatter={(v) => `${formatNumber(v, 0)}%`} />
+                        <ReferenceLine y={0} stroke="#8b6fbf" strokeDasharray="4 4" />
+                        <Tooltip formatter={(value) => `${formatNumber(value, 2)}%`} />
+                        <Legend />
+                        <Bar dataKey="company" name="個股" fill="#ff9fd1" radius={[8, 8, 0, 0]} />
+                        <Bar dataKey="median" name="全體中位數" fill="#8ec5ff" radius={[8, 8, 0, 0]} />
+                      </BarChart>
+                    </ResponsiveContainer>
+                  ) : (
+                    <div className="hint">此公司掛牌後歷史價格不足，暫無法計算 1M/3M/6M/1Y 報酬。</div>
+                  )}
+                </ChartCard>
               </div>
 
-              <div className="insight-grid">
-                <div className="card insight-card">
-                  <h3>估值與收斂重點</h3>
-                  <ul className="metric-list">
-                    <li>PE 前90天衝刺：{formatPercent(selectedCompany.peSprint90Pct)}</li>
-                    <li>PS 前90天衝刺：{formatPercent(selectedCompany.psSprint90Pct)}</li>
-                    <li>前一年波動(前半)：{formatPercent(selectedCompany.pre1yPriceVolEarlyPct)}</li>
-                    <li>前一年波動(後半)：{formatPercent(selectedCompany.pre1yPriceVolLatePct)}</li>
-                    <li>波動是否收斂：{selectedCompany.pre1yVolConverged === null || selectedCompany.pre1yVolConverged === undefined ? "--" : selectedCompany.pre1yVolConverged ? "是" : "否"}</li>
-                  </ul>
-                </div>
-                <div className="card insight-card">
-                  <h3>估值溢價與轉板觀察</h3>
-                  <ul className="metric-list">
-                    <li>PE 溢價率：{formatPercent(selectedCompany.valuationPremiumPePct)}</li>
-                    <li>PS 溢價率：{formatPercent(selectedCompany.valuationPremiumPsPct)}</li>
-                    <li>興櫃後3月報酬：{formatPercent(selectedCompany.post3mReturnPct)}</li>
-                    <li>轉上市櫃日期：{selectedCompany.transferDate || "--"}</li>
-                    <li>轉板價差率：{formatPercent(selectedCompany.transferPremiumPct)}</li>
-                  </ul>
-                  <p className="chart-note">公式：轉板價差率 = (轉板日收盤價 / 轉板前最後交易日收盤價 - 1) × 100%</p>
-                </div>
-              </div>
             </>
           ) : (
             <div className="hint">查不到這個公司，請換代號或名稱再試一次。</div>
@@ -516,21 +511,25 @@ function App() {
         <section className="panel">
           <div className="kpi-grid">
             <KPI title="樣本公司數" value={formatNumber(summary.companyCount, 0)} />
-            <KPI title="估值有資料家公司數" value={formatNumber(summary.snapshotAvailable, 0)} />
-            <KPI title="前四季完整家公司數" value={formatNumber(summary.pre4qComplete, 0)} />
             <KPI title="平均收盤價(元)" value={formatNumber(summary.avgClose)} />
             <KPI title="平均市值(百萬元)" value={formatNumber(summary.avgMcapM)} />
             <KPI title="本益比中位數" value={formatNumber(summary.medianPE)} />
             <KPI title="股價營收比中位數" value={formatNumber(summary.medianPS)} />
             <KPI title="營收中位數(前四季)" value={formatNumber(summary.medianRevenue, 0)} />
             <KPI title="淨利中位數(前四季)" value={formatNumber(summary.medianNetIncome, 0)} />
-            <KPI title="前四季獲利公司比率" value={formatPercent(summary.profitableRatioPct)} />
-            <KPI title="前一年序列覆蓋" value={formatNumber(summary.pre1ySeriesCoverage, 0)} />
-            <KPI title="波動收斂比例" value={formatPercent(summary.pre1yVolConvergedRatioPct)} />
+            <KPI
+              title="興櫃到上市中位天數"
+              value={
+                summary.medianDaysToTransfer === null || summary.medianDaysToTransfer === undefined
+                  ? "--"
+                  : `${formatNumber(summary.medianDaysToTransfer, 0)} 天`
+              }
+            />
           </div>
 
           <div className="chart-grid">
             <ChartCard title="產業分布（細分類）">
+              <p className="chart-note">納入公司數：{formatNumber(totalCompanies, 0)} 家。</p>
               <ResponsiveContainer width="100%" height={290}>
                 <BarChart data={industryData}>
                   <CartesianGrid strokeDasharray="3 3" />
@@ -543,6 +542,7 @@ function App() {
             </ChartCard>
 
             <ChartCard title="興櫃日收盤價分布（細分箱）">
+              <p className="chart-note">納入公司數：{formatNumber(closeHistCount, 0)} 家。</p>
               <ResponsiveContainer width="100%" height={290}>
                 <BarChart data={closeHist}>
                   <CartesianGrid strokeDasharray="3 3" />
@@ -555,6 +555,7 @@ function App() {
             </ChartCard>
 
             <ChartCard title="興櫃日本益比分布（400+ 合併）">
+              <p className="chart-note">納入公司數：{formatNumber(peHistCount, 0)} 家。</p>
               <ResponsiveContainer width="100%" height={290}>
                 <BarChart data={peHist}>
                   <CartesianGrid strokeDasharray="3 3" />
@@ -567,25 +568,32 @@ function App() {
             </ChartCard>
 
             <ChartCard title="市值 vs 前四季營收（雙log）">
+              <p className="chart-note">納入公司數：{formatNumber(scatterPlotData.length, 0)} 家（僅保留營收、市值皆為正值公司）。</p>
               <ResponsiveContainer width="100%" height={290}>
                 <ScatterChart>
                   <CartesianGrid />
                   <XAxis
-                    dataKey="logRevenue"
-                    name="前四季營收(對數)"
-                    tickFormatter={logTickFormatter}
-                    label={{ value: "前四季營收（log10）", position: "insideBottom", offset: -6 }}
+                    type="number"
+                    scale="log"
+                    domain={["auto", "auto"]}
+                    dataKey="pre4qRevenueSum"
+                    name="前四季營收"
+                    tickFormatter={(v) => formatNumber(v, 0)}
+                    label={{ value: "前四季營收（log）", position: "insideBottom", offset: -6 }}
                   />
                   <YAxis
-                    dataKey="logMcap"
-                    name="市值(對數)"
-                    tickFormatter={logTickFormatter}
-                    label={{ value: "市值（log10）", angle: -90, position: "insideLeft" }}
+                    type="number"
+                    scale="log"
+                    domain={["auto", "auto"]}
+                    dataKey="mcapM"
+                    name="市值"
+                    tickFormatter={(v) => formatNumber(v, 0)}
+                    label={{ value: "市值（log）", angle: -90, position: "insideLeft" }}
                   />
                   <Tooltip
                     formatter={(value, name, props) => {
-                      if (name === "logRevenue") return formatNumber(props?.payload?.pre4qRevenueSum, 0);
-                      if (name === "logMcap") return formatNumber(props?.payload?.mcapM, 2);
+                      if (name === "pre4qRevenueSum" || name === "前四季營收") return formatNumber(props?.payload?.pre4qRevenueSum, 0);
+                      if (name === "mcapM" || name === "市值") return formatNumber(props?.payload?.mcapM, 2);
                       return formatNumber(value, 2);
                     }}
                     labelFormatter={(_, payload) => {
@@ -593,12 +601,39 @@ function App() {
                       return p ? `${p.code} ${p.name}` : "";
                     }}
                   />
-                  <Scatter data={scatterData} fill="#ff7fb1" />
+                  <Scatter data={scatterPlotData} fill="#ff7fb1" />
                 </ScatterChart>
               </ResponsiveContainer>
             </ChartCard>
 
+            <ChartCard title="興櫃後股價/市值走勢（T+3M/T+6M/T+9M/T+12M）">
+              <p className="chart-note">{postTrendSampleText || "資料不足，暫無法計算。"}</p>
+              <ResponsiveContainer width="100%" height={290}>
+                <LineChart data={postTrendSeries}>
+                  <CartesianGrid strokeDasharray="3 3" />
+                  <XAxis dataKey="horizon" />
+                  <YAxis />
+                  <ReferenceLine y={100} stroke="#8b6fbf" strokeDasharray="4 4" />
+                  <Tooltip
+                    formatter={(v, name, props) => {
+                      if (name === "股價中位指數") {
+                        return [`${formatNumber(v, 2)}`, `股價中位指數（n=${formatNumber(props?.payload?.priceSampleCount, 0)}）`];
+                      }
+                      if (name === "市值中位指數") {
+                        return [`${formatNumber(v, 2)}`, `市值中位指數（n=${formatNumber(props?.payload?.mcapSampleCount, 0)}）`];
+                      }
+                      return formatNumber(v, 2);
+                    }}
+                  />
+                  <Legend />
+                  <Line type="monotone" dataKey="priceIndexMedian" name="股價中位指數" stroke="#ff7fb1" strokeWidth={2.2} dot />
+                  <Line type="monotone" dataKey="mcapIndexMedian" name="市值中位指數" stroke="#7aa8ff" strokeWidth={2.2} dot />
+                </LineChart>
+              </ResponsiveContainer>
+            </ChartCard>
+
             <ChartCard title="年度中位數趨勢（營收/淨利）">
+              <p className="chart-note">納入公司數：{formatNumber(totalCompanies, 0)} 家（依掛牌年度彙總）。</p>
               <ResponsiveContainer width="100%" height={290}>
                 <LineChart data={yearlyMetrics}>
                   <CartesianGrid strokeDasharray="3 3" />
@@ -615,7 +650,7 @@ function App() {
 
             <ChartCard title="年度估值中位數（P/S、P/E）">
               <p className="chart-note">
-                若某年度樣本數為 0，該年點位會留空。
+                納入公司數：{formatNumber(totalCompanies, 0)} 家。若某年度樣本數為 0，該年點位會留空。
                 {valuationMissingYears.length > 0 ? ` 目前缺值年度：${valuationMissingYears.join("、")}` : ""}
               </p>
               <ResponsiveContainer width="100%" height={290}>
@@ -642,6 +677,7 @@ function App() {
             </ChartCard>
 
             <ChartCard title="年度流量：新登錄 vs 轉上市櫃">
+              <p className="chart-note">納入公司數：{formatNumber(totalCompanies, 0)} 家。</p>
               <ResponsiveContainer width="100%" height={290}>
                 <BarChart data={yearlyFlow}>
                   <CartesianGrid strokeDasharray="3 3" />
@@ -656,6 +692,7 @@ function App() {
             </ChartCard>
 
             <ChartCard title="產業中位數估值（前12大產業）">
+              <p className="chart-note">納入公司數：{formatNumber(industryValuation.reduce((acc, row) => acc + (Number(row?.count) || 0), 0), 0)} 家。</p>
               <ResponsiveContainer width="100%" height={290}>
                 <BarChart data={industryValuation.slice(0, 12)}>
                   <CartesianGrid strokeDasharray="3 3" />
@@ -670,6 +707,9 @@ function App() {
             </ChartCard>
 
             <ChartCard title="PE溢價率分布（同產業比較）">
+              <p className="chart-note">
+                納入公司數：{formatNumber(premiumHistCount, 0)} 家。公式：PE 溢價率 = (公司 PE / 同產業平均 PE - 1) × 100%。
+              </p>
               <ResponsiveContainer width="100%" height={290}>
                 <BarChart data={premiumHist}>
                   <CartesianGrid strokeDasharray="3 3" />
@@ -719,6 +759,21 @@ function App() {
                 <li>低營收組掛牌後3月: {formatPercent(regression.post3m_low_rev_return)}</li>
               </ul>
             </div>
+
+            <div className="card">
+              <h3>戰略新板假說檢核</h3>
+              <ul className="metric-list">
+                <li>有興櫃前一年序列公司數: {formatNumber(preRegHypothesis.pre1yCompanyCount, 0)}</li>
+                <li>其中含「戰略/新板」關鍵字: {formatNumber(preRegHypothesis.pre1yStrategicKeywordCount, 0)}</li>
+                <li>比例: {formatPercent(preRegHypothesis.pre1yStrategicKeywordRatioPct)}</li>
+                <li>無前一年序列公司數: {formatNumber(preRegHypothesis.nonPre1yCompanyCount, 0)}</li>
+                <li>其中含「戰略/新板」關鍵字: {formatNumber(preRegHypothesis.nonPre1yStrategicKeywordCount, 0)}</li>
+                <li>比例: {formatPercent(preRegHypothesis.nonPre1yStrategicKeywordRatioPct)}</li>
+              </ul>
+              <p className="chart-note">
+                這是關鍵字比對的初步檢核（非最終因果判定），用來快速驗證你提出的制度變更假說。
+              </p>
+            </div>
           </div>
 
           <div className="research-section">
@@ -727,6 +782,11 @@ function App() {
               {chartGallery.map((item) => (
                 <ChartCard key={item.file} title={item.title || item.file}>
                   <p className="chart-note">{item.description || "宏觀視角圖表"}</p>
+                  {Number.isFinite(item.sampleCount) && (
+                    <p className="chart-note">
+                      納入公司數：{formatNumber(item.sampleCount, 0)} 家{item.sampleNote ? `（${item.sampleNote}）` : ""}。
+                    </p>
+                  )}
                   <div className="research-image-wrap">
                     <img src={`/charts/${item.file}`} alt={item.title || item.file} className="research-image" />
                   </div>

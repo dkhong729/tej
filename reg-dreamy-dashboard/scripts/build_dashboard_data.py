@@ -191,12 +191,19 @@ def sprint(last_segment: pd.Series, early_segment: pd.Series) -> float | None:
 
 
 def detect_listing_file() -> Path | None:
-    for file in sorted(ROOT.glob("*.xlsx")):
+    preferred = [f for f in sorted(ROOT.glob("*.xlsx")) if "上市日" in f.name]
+    candidates = preferred + [f for f in sorted(ROOT.glob("*.xlsx")) if f not in preferred]
+    for file in candidates:
         try:
             cols = [str(c) for c in pd.read_excel(file, nrows=0).columns]
         except Exception:
             continue
-        if any("REG" in c.upper() for c in cols):
+        has_reg = any("REG" in c.upper() for c in cols)
+        has_tse = any("TSE" in c.upper() for c in cols)
+        has_otc = any("OTC" in c.upper() for c in cols)
+        has_code_name = len(cols) >= 2 and ("代號" in cols[0] or "code" in cols[0].lower())
+        # Avoid picking derived outputs such as outcome*.xlsx (which only has reg_date).
+        if has_reg and has_tse and has_otc and has_code_name:
             return file
     return None
 
@@ -208,8 +215,13 @@ def detect_history_files() -> list[Path]:
             cols = [str(c) for c in pd.read_excel(file, nrows=0).columns]
         except Exception:
             continue
-        tej_count = sum("TEJ" in c.upper() for c in cols)
-        if tej_count >= 2 and len(cols) >= 7:
+        has_date = any("年月日" in c or "DATE" in c.upper() for c in cols)
+        has_close = any("收盤價" in c or "CLOSE" in c.upper() for c in cols)
+        has_mcap = any("市值" in c or "MCAP" in c.upper() for c in cols)
+        has_pe = any("本益比" in c or ("PE" in c.upper() and "SAMPLE" not in c.upper()) for c in cols)
+        has_ps = any("營收比" in c or "PS" in c.upper() for c in cols)
+        looks_like_history_name = "歷史資料" in file.name
+        if len(cols) >= 7 and has_date and has_close and has_mcap and has_pe and has_ps and looks_like_history_name:
             files.append(file)
     return files
 
@@ -449,6 +461,8 @@ def calc_pre1y_metrics(history_group: pd.DataFrame | None, reg_date: pd.Timestam
         "pre1yPriceVolEarlyPct": None,
         "pre1yPriceVolLatePct": None,
         "pre1yVolConverged": None,
+        "pre1yFirstTradeDate": None,
+        "pre1yLastTradeDate": None,
         "pre1ySeries": [],
     }
     if history_group is None or history_group.empty or pd.isna(reg_date):
@@ -513,8 +527,98 @@ def calc_pre1y_metrics(history_group: pd.DataFrame | None, reg_date: pd.Timestam
         "pre1yPriceVolEarlyPct": vol_early,
         "pre1yPriceVolLatePct": vol_late,
         "pre1yVolConverged": vol_converged,
+        "pre1yFirstTradeDate": parse_datetime(pre["tradeDate"].min()),
+        "pre1yLastTradeDate": parse_datetime(pre["tradeDate"].max()),
         "pre1ySeries": series,
     }
+
+
+def calc_post_reg_metrics(
+    history_group: pd.DataFrame | None,
+    reg_date: pd.Timestamp,
+    fallback_reg_close: float | None = None,
+) -> dict[str, Any]:
+    empty = {
+        "regCloseRef": None,
+        "regCloseRefDate": None,
+        "regCloseRefMatchType": "missing",
+        "regMcapRef": None,
+        "post1mClose": None,
+        "post1mDate": None,
+        "post1mMatchType": "missing",
+        "post1mReturnPct": None,
+        "post3mClose": None,
+        "post3mDate": None,
+        "post3mMatchType": "missing",
+        "post3mReturnPct": None,
+        "post6mClose": None,
+        "post6mDate": None,
+        "post6mMatchType": "missing",
+        "post6mReturnPct": None,
+        "post9mClose": None,
+        "post9mDate": None,
+        "post9mMatchType": "missing",
+        "post9mReturnPct": None,
+        "post1yClose": None,
+        "post1yDate": None,
+        "post1yMatchType": "missing",
+        "post1yReturnPct": None,
+        "post3mMcap": None,
+        "post3mMcapReturnPct": None,
+        "post6mMcap": None,
+        "post6mMcapReturnPct": None,
+        "post9mMcap": None,
+        "post9mMcapReturnPct": None,
+        "post1yMcap": None,
+        "post1yMcapReturnPct": None,
+    }
+    if pd.isna(reg_date):
+        return empty
+
+    reg_snapshot = find_snapshot(history_group, reg_date, max_gap_days=20)
+    reg_close = to_float_or_none(reg_snapshot.get("close"))
+    reg_mcap = to_float_or_none(reg_snapshot.get("mcapM"))
+    if reg_close is None:
+        reg_close = to_float_or_none(fallback_reg_close)
+
+    result = dict(empty)
+    result["regCloseRef"] = reg_close
+    result["regCloseRefDate"] = reg_snapshot.get("snapshotDate")
+    result["regCloseRefMatchType"] = reg_snapshot.get("matchType")
+    result["regMcapRef"] = reg_mcap
+
+    if reg_close is None or reg_close <= 0:
+        return result
+
+    horizons = [
+        ("post1m", 30),
+        ("post3m", 90),
+        ("post6m", 180),
+        ("post9m", 270),
+        ("post1y", 365),
+    ]
+    for prefix, days in horizons:
+        target_date = reg_date + pd.Timedelta(days=days)
+        snapshot = find_snapshot(history_group, target_date, max_gap_days=20)
+        close_val = to_float_or_none(snapshot.get("close"))
+        mcap_val = to_float_or_none(snapshot.get("mcapM"))
+        result[f"{prefix}Close"] = close_val
+        result[f"{prefix}Date"] = snapshot.get("snapshotDate")
+        result[f"{prefix}MatchType"] = snapshot.get("matchType")
+        result[f"{prefix}ReturnPct"] = (
+            ((close_val / reg_close) - 1.0) * 100.0
+            if (close_val is not None and reg_close > 0)
+            else None
+        )
+        if prefix in {"post3m", "post6m", "post9m", "post1y"}:
+            result[f"{prefix}Mcap"] = mcap_val
+            result[f"{prefix}McapReturnPct"] = (
+                ((mcap_val / reg_mcap) - 1.0) * 100.0
+                if (mcap_val is not None and reg_mcap is not None and reg_mcap > 0)
+                else None
+            )
+
+    return result
 
 
 def make_histogram(values: pd.Series, bins: list[float], overflow_label: str | None = None, underflow_label: str | None = None, decimals: int = 1) -> list[dict[str, Any]]:
@@ -634,11 +738,14 @@ def build_research_availability(company_df: pd.DataFrame) -> list[dict[str, Any]
 def build_company_record(row: pd.Series) -> dict[str, Any]:
     reg_dt = parse_datetime(row.get("regDateRaw"))
     reg_year = int(reg_dt.year) if pd.notna(reg_dt) else None
+    days_to_transfer = to_int_or_none(row.get("daysToTransfer"))
+    years_to_transfer = to_float_or_none(row.get("yearsToTransfer"))
     return {
         "code": row.get("code"),
         "name": row.get("name"),
         "regDate": parse_date_str(row.get("regDateRaw")),
         "regYear": reg_year,
+        "listingType": row.get("listingType"),
         "close": to_float_or_none(row.get("close")),
         "mcapM": to_float_or_none(row.get("mcapM")),
         "pe": to_float_or_none(row.get("pe")),
@@ -663,11 +770,42 @@ def build_company_record(row: pd.Series) -> dict[str, Any]:
         "pre1yPriceVolEarlyPct": to_float_or_none(row.get("pre1yPriceVolEarlyPct")),
         "pre1yPriceVolLatePct": to_float_or_none(row.get("pre1yPriceVolLatePct")),
         "pre1yVolConverged": row.get("pre1yVolConverged"),
+        "pre1yFirstTradeDate": parse_date_str(row.get("pre1yFirstTradeDate")),
+        "pre1yLastTradeDate": parse_date_str(row.get("pre1yLastTradeDate")),
         "pre1ySeries": row.get("pre1ySeries") if isinstance(row.get("pre1ySeries"), list) else [],
         "valuationPremiumPePct": to_float_or_none(row.get("valuationPremiumPePct")),
         "valuationPremiumPsPct": to_float_or_none(row.get("valuationPremiumPsPct")),
+        "post1mReturnPct": to_float_or_none(row.get("post1mReturnPct")),
         "post3mReturnPct": to_float_or_none(row.get("post3mReturnPct")),
+        "post6mReturnPct": to_float_or_none(row.get("post6mReturnPct")),
+        "post9mReturnPct": to_float_or_none(row.get("post9mReturnPct")),
+        "post1yReturnPct": to_float_or_none(row.get("post1yReturnPct")),
+        "post3mMcapReturnPct": to_float_or_none(row.get("post3mMcapReturnPct")),
+        "post6mMcapReturnPct": to_float_or_none(row.get("post6mMcapReturnPct")),
+        "post9mMcapReturnPct": to_float_or_none(row.get("post9mMcapReturnPct")),
+        "post1yMcapReturnPct": to_float_or_none(row.get("post1yMcapReturnPct")),
+        "regCloseRef": to_float_or_none(row.get("regCloseRef")),
+        "regMcapRef": to_float_or_none(row.get("regMcapRef")),
+        "regCloseRefDate": parse_date_str(row.get("regCloseRefDate")),
+        "regCloseRefMatchType": row.get("regCloseRefMatchType"),
+        "post1mDate": parse_date_str(row.get("post1mDate")),
+        "post1mClose": to_float_or_none(row.get("post1mClose")),
+        "post1mMatchType": row.get("post1mMatchType"),
+        "post3mDate": parse_date_str(row.get("post3mDate")),
+        "post3mClose": to_float_or_none(row.get("post3mClose")),
+        "post3mMatchType": row.get("post3mMatchType"),
+        "post6mDate": parse_date_str(row.get("post6mDate")),
+        "post6mClose": to_float_or_none(row.get("post6mClose")),
+        "post6mMatchType": row.get("post6mMatchType"),
+        "post9mDate": parse_date_str(row.get("post9mDate")),
+        "post9mClose": to_float_or_none(row.get("post9mClose")),
+        "post9mMatchType": row.get("post9mMatchType"),
+        "post1yDate": parse_date_str(row.get("post1yDate")),
+        "post1yClose": to_float_or_none(row.get("post1yClose")),
+        "post1yMatchType": row.get("post1yMatchType"),
         "transferDate": parse_date_str(row.get("transferDate")),
+        "daysToTransfer": days_to_transfer,
+        "yearsToTransfer": years_to_transfer,
         "transferClose": to_float_or_none(row.get("transferClose")),
         "transferRefClose": to_float_or_none(row.get("transferRefClose")),
         "transferMatchType": row.get("transferMatchType"),
@@ -741,9 +879,17 @@ def main() -> None:
         reg_date = parse_datetime(row.get("regDateRaw"))
         history_group = history_groups.get(code)
         pre1y = calc_pre1y_metrics(history_group, reg_date)
+        post_reg = calc_post_reg_metrics(history_group, reg_date, fallback_reg_close=to_float_or_none(row.get("close")))
         transfer_date = parse_datetime(row.get("transferDate"))
         transfer_snapshot = find_snapshot(history_group, transfer_date, max_gap_days=10)
         transfer_close = transfer_snapshot.get("close")
+        days_to_transfer = None
+        years_to_transfer = None
+        if pd.notna(reg_date) and pd.notna(transfer_date):
+            delta_days = int((transfer_date.normalize() - reg_date.normalize()).days)
+            if delta_days >= 0:
+                days_to_transfer = delta_days
+                years_to_transfer = to_float_or_none(delta_days / 365.25)
         pre_transfer_close = None
         if history_group is not None and not history_group.empty and pd.notna(transfer_date):
             pre_transfer = history_group[history_group["tradeDate"] < transfer_date]
@@ -776,7 +922,47 @@ def main() -> None:
         rec["pre1yPriceVolEarlyPct"] = pre1y["pre1yPriceVolEarlyPct"]
         rec["pre1yPriceVolLatePct"] = pre1y["pre1yPriceVolLatePct"]
         rec["pre1yVolConverged"] = pre1y["pre1yVolConverged"]
+        rec["pre1yFirstTradeDate"] = pre1y["pre1yFirstTradeDate"]
+        rec["pre1yLastTradeDate"] = pre1y["pre1yLastTradeDate"]
         rec["pre1ySeries"] = pre1y["pre1ySeries"]
+        rec["regCloseRef"] = post_reg["regCloseRef"]
+        rec["regMcapRef"] = post_reg["regMcapRef"]
+        rec["regCloseRefDate"] = post_reg["regCloseRefDate"]
+        rec["regCloseRefMatchType"] = post_reg["regCloseRefMatchType"]
+        rec["post1mClose"] = post_reg["post1mClose"]
+        rec["post1mDate"] = post_reg["post1mDate"]
+        rec["post1mMatchType"] = post_reg["post1mMatchType"]
+        rec["post1mReturnPct"] = post_reg["post1mReturnPct"]
+        rec["post3mClose"] = post_reg["post3mClose"]
+        rec["post3mDate"] = post_reg["post3mDate"]
+        rec["post3mMatchType"] = post_reg["post3mMatchType"]
+        rec["post3mReturnPct"] = (
+            post_reg["post3mReturnPct"]
+            if post_reg["post3mReturnPct"] is not None
+            else to_float_or_none(row.get("post3mReturnPct"))
+        )
+        rec["post6mClose"] = post_reg["post6mClose"]
+        rec["post6mDate"] = post_reg["post6mDate"]
+        rec["post6mMatchType"] = post_reg["post6mMatchType"]
+        rec["post6mReturnPct"] = post_reg["post6mReturnPct"]
+        rec["post9mClose"] = post_reg["post9mClose"]
+        rec["post9mDate"] = post_reg["post9mDate"]
+        rec["post9mMatchType"] = post_reg["post9mMatchType"]
+        rec["post9mReturnPct"] = post_reg["post9mReturnPct"]
+        rec["post1yClose"] = post_reg["post1yClose"]
+        rec["post1yDate"] = post_reg["post1yDate"]
+        rec["post1yMatchType"] = post_reg["post1yMatchType"]
+        rec["post1yReturnPct"] = post_reg["post1yReturnPct"]
+        rec["post3mMcap"] = post_reg["post3mMcap"]
+        rec["post3mMcapReturnPct"] = post_reg["post3mMcapReturnPct"]
+        rec["post6mMcap"] = post_reg["post6mMcap"]
+        rec["post6mMcapReturnPct"] = post_reg["post6mMcapReturnPct"]
+        rec["post9mMcap"] = post_reg["post9mMcap"]
+        rec["post9mMcapReturnPct"] = post_reg["post9mMcapReturnPct"]
+        rec["post1yMcap"] = post_reg["post1yMcap"]
+        rec["post1yMcapReturnPct"] = post_reg["post1yMcapReturnPct"]
+        rec["daysToTransfer"] = days_to_transfer
+        rec["yearsToTransfer"] = years_to_transfer
         rec["transferClose"] = transfer_close
         rec["transferRefClose"] = pre_transfer_close
         rec["transferMatchType"] = transfer_snapshot.get("matchType")
@@ -789,8 +975,6 @@ def main() -> None:
 
     summary = {
         "companyCount": int(len(company_df)),
-        "snapshotAvailable": int(company_df["close"].notna().sum()),
-        "pre4qComplete": int((company_df["pre4qCount"] >= 4).sum()),
         "avgClose": mean_or_none(company_df["close"]),
         "avgMcapM": mean_or_none(company_df["mcapM"]),
         "medianPE": median_or_none(company_df["pe"]),
@@ -798,11 +982,8 @@ def main() -> None:
         "medianRevenue": median_or_none(company_df["pre4qRevenueSum"]),
         "medianNetIncome": median_or_none(company_df["pre4qParentNetIncomeSum"]),
         "profitableRatioPct": to_float_or_none((company_df["pre4qParentNetIncomeSum"] > 0).mean() * 100.0),
-        "pre1ySeriesCoverage": int(company_df["pre1yPeMean"].notna().sum()),
-        "transferPremiumCoverage": int(company_df["transferPremiumPct"].notna().sum()),
+        "medianDaysToTransfer": median_or_none(company_df["daysToTransfer"]),
     }
-    converged_mask = company_df["pre1yVolConverged"].notna()
-    summary["pre1yVolConvergedRatioPct"] = to_float_or_none((company_df.loc[converged_mask, "pre1yVolConverged"]).mean() * 100.0) if int(converged_mask.sum()) > 0 else None
 
     stats_table = []
     for metric_name, field in [("收盤價(元)", "close"), ("市值(百萬元)", "mcapM"), ("本益比-TEJ", "pe"), ("股價營收比-TEJ", "ps")]:
@@ -836,7 +1017,16 @@ def main() -> None:
         "pre1yPriceVolLatePct": median_or_none(company_df["pre1yPriceVolLatePct"]),
         "valuationPremiumPePct": median_or_none(company_df["valuationPremiumPePct"]),
         "valuationPremiumPsPct": median_or_none(company_df["valuationPremiumPsPct"]),
+        "post1mReturnPct": median_or_none(company_df["post1mReturnPct"]),
         "post3mReturnPct": median_or_none(company_df["post3mReturnPct"]),
+        "post6mReturnPct": median_or_none(company_df["post6mReturnPct"]),
+        "post9mReturnPct": median_or_none(company_df["post9mReturnPct"]),
+        "post1yReturnPct": median_or_none(company_df["post1yReturnPct"]),
+        "post3mMcapReturnPct": median_or_none(company_df["post3mMcapReturnPct"]),
+        "post6mMcapReturnPct": median_or_none(company_df["post6mMcapReturnPct"]),
+        "post9mMcapReturnPct": median_or_none(company_df["post9mMcapReturnPct"]),
+        "post1yMcapReturnPct": median_or_none(company_df["post1yMcapReturnPct"]),
+        "daysToTransfer": median_or_none(company_df["daysToTransfer"]),
         "transferPremiumPct": median_or_none(company_df["transferPremiumPct"]),
     }
     for metric_key, _ in PRE4Q_METRICS:
@@ -875,9 +1065,121 @@ def main() -> None:
         decimals=0,
     )
 
-    event_median_series = [{"offsetM": off, "label": f"t{off}", "medianPriceIndex": median_or_none(pd.Series(event_bucket.get(off, {}).get("priceIndex", []))), "medianMcapIndex": median_or_none(pd.Series(event_bucket.get(off, {}).get("mcapIndex", []))), "medianPe": median_or_none(pd.Series(event_bucket.get(off, {}).get("peMean", [])))} for off in range(-12, 0)]
+    event_median_series = [
+        {
+            "offsetM": off,
+            "label": f"t{off}",
+            "medianPriceIndex": median_or_none(pd.Series(event_bucket.get(off, {}).get("priceIndex", []))),
+            "medianMcapIndex": median_or_none(pd.Series(event_bucket.get(off, {}).get("mcapIndex", []))),
+            "medianPe": median_or_none(pd.Series(event_bucket.get(off, {}).get("peMean", []))),
+            "priceSampleCount": int(len(event_bucket.get(off, {}).get("priceIndex", []))),
+            "mcapSampleCount": int(len(event_bucket.get(off, {}).get("mcapIndex", []))),
+            "peSampleCount": int(len(event_bucket.get(off, {}).get("peMean", []))),
+        }
+        for off in range(-12, 0)
+    ]
+
+    post_trend_series = []
+    for label, p_col, m_col in [
+        ("T+3M", "post3mReturnPct", "post3mMcapReturnPct"),
+        ("T+6M", "post6mReturnPct", "post6mMcapReturnPct"),
+        ("T+9M", "post9mReturnPct", "post9mMcapReturnPct"),
+        ("T+12M", "post1yReturnPct", "post1yMcapReturnPct"),
+    ]:
+        p_series = pd.to_numeric(company_df[p_col], errors="coerce").dropna()
+        m_series = pd.to_numeric(company_df[m_col], errors="coerce").dropna()
+        p_med = median_or_none(p_series)
+        m_med = median_or_none(m_series)
+        post_trend_series.append(
+            {
+                "horizon": label,
+                "priceIndexMedian": to_float_or_none((1.0 + p_med / 100.0) * 100.0) if p_med is not None else None,
+                "mcapIndexMedian": to_float_or_none((1.0 + m_med / 100.0) * 100.0) if m_med is not None else None,
+                "priceSampleCount": int(p_series.shape[0]),
+                "mcapSampleCount": int(m_series.shape[0]),
+            }
+        )
+
+    def has_pre1y_series(v: Any) -> bool:
+        return isinstance(v, list) and len(v) > 0
+
+    pre1y_mask = company_df["pre1ySeries"].apply(has_pre1y_series)
+    pre1y_subset = company_df[pre1y_mask].copy()
+    no_pre1y_subset = company_df[~pre1y_mask].copy()
+    strategic_pattern = re.compile(r"(戰略|新板|創新板)")
+
+    def strategic_flag(v: Any) -> bool:
+        if v is None or (isinstance(v, float) and pd.isna(v)):
+            return False
+        return strategic_pattern.search(str(v)) is not None
+
+    pre1y_strategic = pre1y_subset["listingType"].map(strategic_flag) if not pre1y_subset.empty else pd.Series(dtype=bool)
+    no_pre1y_strategic = no_pre1y_subset["listingType"].map(strategic_flag) if not no_pre1y_subset.empty else pd.Series(dtype=bool)
+
+    pre_reg_hypothesis = {
+        "hypothesis": "興櫃前一年有交易序列的公司，可能較常見於戰略新板/新板制度轉換脈絡。",
+        "pre1yCompanyCount": int(pre1y_subset.shape[0]),
+        "pre1yStrategicKeywordCount": int(pre1y_strategic.sum()) if not pre1y_subset.empty else 0,
+        "pre1yStrategicKeywordRatioPct": to_float_or_none((pre1y_strategic.mean() * 100.0) if not pre1y_subset.empty else None),
+        "nonPre1yCompanyCount": int(no_pre1y_subset.shape[0]),
+        "nonPre1yStrategicKeywordCount": int(no_pre1y_strategic.sum()) if not no_pre1y_subset.empty else 0,
+        "nonPre1yStrategicKeywordRatioPct": to_float_or_none((no_pre1y_strategic.mean() * 100.0) if not no_pre1y_subset.empty else None),
+        "samplePre1yCompanies": [
+            {
+                "code": row["code"],
+                "name": row["name"],
+                "listingType": row.get("listingType"),
+                "regDate": row.get("regDate"),
+                "pre1yFirstTradeDate": row.get("pre1yFirstTradeDate"),
+                "pre1yLastTradeDate": row.get("pre1yLastTradeDate"),
+            }
+            for _, row in pre1y_subset.head(30).iterrows()
+        ],
+    }
+
+    chart_sample_map = {
+        "01_reg_day_price_vs_mcap_log_color_date.png": {
+            "sampleCount": int(company_df[(company_df["close"] > 0) & (company_df["mcapM"] > 0)].shape[0]),
+            "sampleNote": "收盤價與市值皆可用公司數",
+        },
+        "04_listing_timeline_heatmap.png": {
+            "sampleCount": int(listing_master.shape[0]),
+            "sampleNote": "掛牌主檔公司數",
+        },
+        "05_event_study_price_mcap_index.png": {
+            "sampleCount": int(pre1y_subset.shape[0]),
+            "sampleNote": "掛牌前一年事件窗可用公司數（各 t 點樣本不同）",
+        },
+        "06_pe_vs_ps_bubble_mcap.png": {
+            "sampleCount": int(company_df[company_df["pe"].notna() & company_df["ps"].notna() & company_df["mcapM"].notna()].shape[0]),
+            "sampleNote": "PE/PS/市值皆可用公司數",
+        },
+        "08_pre4q_growth_curve.png": {
+            "sampleCount": int((company_df["pre4qCount"] >= 4).sum()),
+            "sampleNote": "前四季完整公司數",
+        },
+        "09_pre1y_volatility_trend.png": {
+            "sampleCount": int(company_df["pre1yVolConverged"].notna().sum()),
+            "sampleNote": "可計算掛牌前波動公司數",
+        },
+    }
+
     availability = build_research_availability(company_df)
-    charts = [{"file": f, "title": CHART_META.get(f, {}).get("title", f), "description": CHART_META.get(f, {}).get("description", "")} for f in KEEP_CHART_FILES if (PUBLIC_CHART_DIR / f).exists()]
+    charts = []
+    for f in KEEP_CHART_FILES:
+        if not (PUBLIC_CHART_DIR / f).exists():
+            continue
+        meta = CHART_META.get(f, {})
+        sample_meta = chart_sample_map.get(f, {})
+        charts.append(
+            {
+                "file": f,
+                "title": meta.get("title", f),
+                "description": meta.get("description", ""),
+                "sampleCount": to_int_or_none(sample_meta.get("sampleCount")),
+                "sampleNote": sample_meta.get("sampleNote"),
+            }
+        )
 
     output = {
         "generatedAt": datetime.now().isoformat(timespec="seconds"),
@@ -893,7 +1195,9 @@ def main() -> None:
         "peHistogram": pe_hist,
         "premiumHistogram": premium_hist,
         "eventMedianSeries": event_median_series,
+        "postTrendSeries": post_trend_series,
         "scatterPoints": scatter_points,
+        "preRegHypothesis": pre_reg_hypothesis,
         "researchAvailability": availability,
         "historyLoadWarnings": history_skipped,
         "companies": companies,
